@@ -2,6 +2,7 @@
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use App\Models\Profile;
 
 Route::get('/health', function () {
     return response()->json([
@@ -14,9 +15,15 @@ Route::get('/health', function () {
 
 Route::middleware('supabase.auth')->group(function () {
     Route::get('/me', function (Request $request) {
+        $userId = $request->attributes->get('supabase_user_id');
+        $profile = Profile::find($userId);
+
+        if (!$profile) {
+            return response()->json(['message' => 'Profile not found.'], 404);
+        }
+
         return response()->json([
-            'user_id' => $request->attributes->get('supabase_user_id'),
-            'claims' => $request->attributes->get('supabase_jwt'),
+            'profile' => $profile,
         ]);
     });
 });

@@ -4,6 +4,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Models\Profile;
 use App\Http\Controllers\ClassroomController;
+use App\Http\Controllers\ProblemController;
 
 Route::get('/health', function () {
     return response()->json([
@@ -31,10 +32,12 @@ Route::middleware('supabase.auth')->group(function () {
     Route::middleware('role:student,teacher')->group(function () {
         Route::get('/classrooms', [ClassroomController::class, 'index']);
         Route::get('/classrooms/{id}', [ClassroomController::class, 'show']);
+        Route::get('/problems/{id}', [ProblemController::class, 'show']);
     });
 
     Route::middleware('role:teacher')->group(function () {
         Route::post('/classrooms', [ClassroomController::class, 'store']);
+        Route::post('/classrooms/{classroomId}/problems', [ProblemController::class, 'store']);
     });
 
     Route::middleware('role:student')->group(function () {

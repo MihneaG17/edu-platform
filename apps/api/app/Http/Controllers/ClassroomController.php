@@ -1,0 +1,109 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Classroom;
+use App\Models\Profile;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+
+class ClassroomController extends Controller
+{
+    public function index(Request $request): JsonResponse
+    {
+        /** @var Profile $profile */
+        $profile = $request->attributes->get('profile');
+
+        if ($profile->role === 'teacher') {
+            $classrooms = $profile->taughtClassrooms()->withCount(['students', 'problems'])
+                ->orderByDesc('created_at')->get();
+        } else {
+            $classrooms = $profile->enrolledClassrooms()->with('teacher:id,first_name,last_name')->withCount('problems')->orderByDesc('created_at')->get();
+        }
+
+        return response()->json([
+            'classrooms' => $classrooms,
+        ]);
+    }
+
+    public function store(Request $request): JsonResponse
+    {
+        /** @var Profile $profile */
+        $profile = $request->attributes->get('profile');
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'min:2', 'max:100'],
+        ]);
+
+        do {
+            $inviteCode = Str::upper(Str::random(6));
+        } while (Classroom::where('invite_code', $inviteCode)->exists());
+
+        $classroom = Classroom::create([
+            'teacher_id' => $profile->id,
+            'name' => trim($validated['name']),
+            'invite_code' => $inviteCode,
+        ]);
+
+        return response()->json([
+            'classroom' => $classroom,
+        ], 201);
+    }
+
+    public function join(Request $request): JsonResponse
+    {
+        /** @var Profile $profile */
+        $profile = $request->attributes->get('profile');
+
+        $validated = $request->validate([
+            'invite_code' => ['required', 'string'],
+        ]);
+
+        $code = Str::upper(trim($validated['invite_code']));
+
+        $classroom = Classroom::where('invite_code', $code)->first();
+
+        if (!$classroom) {
+            return response()->json([
+                'message' => 'Cod de invitatie invalid',
+            ], 404);
+        }
+
+        $classroom->students()->syncWithoutDetaching([$profile->id]);
+
+        return response()->json([
+            'message' => 'Te-ai înscris cu succes în clasă.',
+            'classroom' => $classroom,
+        ]);
+    }
+
+    public function show(Request $request, string $id): JsonResponse
+    {
+        /** @var Profile $profile */
+        $profile = $request->attributes->get('profile');
+        $classroom = Classroom::with([
+            'teacher:id,first_name,last_name',
+            'problems' => fn($query) => $query->orderByDesc('created_at'),
+        ])->find($id);
+        if (!$classroom) {
+            return response()->json(['message' => 'Clasa nu a fost găsită.'], 404);
+        }
+        if ($profile->role === 'teacher') {
+            if ($classroom->teacher_id !== $profile->id) {
+                return response()->json(['message' => 'Nu ai acces la această clasă.'], 403);
+            }
+            $classroom->load('students:id,first_name,last_name,email');
+        } else {
+            $isEnrolled = $classroom->students()
+                ->where('profiles.id', $profile->id)
+                ->exists();
+            if (!$isEnrolled) {
+                return response()->json(['message' => 'Nu ești înscris în această clasă.'], 403);
+            }
+        }
+        return response()->json([
+            'classroom' => $classroom,
+        ]);
+    }
+}

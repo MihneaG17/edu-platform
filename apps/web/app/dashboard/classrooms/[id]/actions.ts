@@ -52,5 +52,5 @@ export async function createProblem(classroomId: string, formData: FormData) {
     }
 
     revalidatePath(`/dashboard/classrooms/${classroomId}`)
-    redirect(`/dashboard/classrooms/${classroomId}?succes=` + encodeURIComponent('Problema a fost adaugata!'))
+    redirect(`/dashboard/classrooms/${classroomId}?success=` + encodeURIComponent('Problema a fost adaugata!'))
 }

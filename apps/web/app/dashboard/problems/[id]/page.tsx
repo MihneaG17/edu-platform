@@ -2,6 +2,8 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient } from '../../../../utils/supabase/server'
 import { fetchLaravelApi } from '../../../../utils/api/server'
+import CodeWorkspace from './CodeWorkspace'
+import type { SubmissionRecord } from './actions'
 
 type TestCase = {
     id: string
@@ -55,6 +57,16 @@ export default async function ProblemDetailPage(props: {
         problem = data.problem
     } catch {
         redirect('/dashboard?error=' + encodeURIComponent('Nu ai acces la această problemă.'))
+    }
+
+    let initialSubmissions: SubmissionRecord[] = []
+    try {
+        const subData = await fetchLaravelApi<{ submissions: SubmissionRecord[] }>(
+            `/api/problems/${id}/submissions`
+        )
+        initialSubmissions = subData.submissions
+    } catch {
+        initialSubmissions = []
     }
 
     return (
@@ -149,16 +161,16 @@ export default async function ProblemDetailPage(props: {
                     </div>
                 </section>
 
-                <section className="grid gap-6 lg:grid-cols-3">
-                    <div className="flex min-h-[420px] flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white p-8 text-center lg:col-span-2">
-                        <h2 className="text-base font-semibold text-zinc-800">Editor de cod & Evaluator</h2>
-                        <p className="mt-2 max-w-md text-sm text-zinc-500">
-                            TBD: montez aici editorul Monaco, selectorul de limbaj și
-                            butonul de evaluare automată.
-                        </p>
+                <section className="grid items-start gap-6 lg:grid-cols-3">
+                    <div className="lg:col-span-2">
+                        <CodeWorkspace
+                            problemId={problem.id}
+                            initialSubmissions={initialSubmissions}
+                            isTeacher={isTeacher}
+                        />
                     </div>
 
-                    <div className="flex min-h-[420px] flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white p-8 text-center">
+                    <div className="flex min-h-[472px] flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white p-8 text-center">
                         <h2 className="text-base font-semibold text-zinc-800">Tutor AI</h2>
                         <p className="mt-2 text-sm text-zinc-500">
                             TBD: integrez aici chat-ul cu Tutorul AI care oferă indicii

@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\AnalyzeSubmissionSessionJob;
+use App\Models\AiSessionAnalysis;
 use App\Models\Problem;
 use App\Models\Profile;
 use App\Models\Submission;
@@ -80,6 +82,11 @@ class SubmissionController extends Controller
             memoryLimitMb: (int) ($problem->memory_limit_mb ?? 64),
         );
 
+        $telemetry = $this->enrichTelemetryWithOutcome(
+            $validated['telemetry'] ?? [],
+            $evaluation
+        );
+
         $submission = Submission::create([
             'problem_id' => $problem->id,
             'student_id' => $profile->id,
@@ -89,22 +96,126 @@ class SubmissionController extends Controller
             'score' => $evaluation['score'],
             'execution_time_ms' => $evaluation['execution_time_ms'],
             'memory_used_kb' => null,
-            'telemetry' => $validated['telemetry'] ?? [],
+            'telemetry' => $telemetry,
         ]);
 
         // Link active tutor session to the latest submission if present
-        $tutorSessionId = data_get($validated, 'telemetry.tutor_session_id');
+        $tutorSessionId = data_get($telemetry, 'tutor_session_id');
         if (is_string($tutorSessionId) && $tutorSessionId !== '') {
-            TutorSession::where('id', $tutorSessionId)
+            TutorSession::query()
+                ->where('id', $tutorSessionId)
                 ->where('problem_id', $problem->id)
                 ->where('student_id', $profile->id)
                 ->update(['submission_id' => $submission->id]);
         }
 
+        // Dispatch asynchronous AI session analysis on accepted OR after reaching failure threshold
+        $analysisStatus = null;
+        if ($this->shouldDispatchSessionAnalysis($submission, $telemetry)) {
+            AiSessionAnalysis::query()->updateOrCreate(
+                ['submission_id' => $submission->id],
+                [
+                    'status' => 'pending',
+                    'weaknesses' => [],
+                ]
+            );
+            AnalyzeSubmissionSessionJob::dispatch($submission->id);
+            $analysisStatus = 'pending';
+        }
+
         return response()->json([
             'submission' => $submission,
             'evaluation' => $evaluation,
+            'analysis_status' => $analysisStatus,
         ], 201);
+    }
+
+    /**
+     * @param  array<string, mixed>  $telemetry
+     */
+    private function shouldDispatchSessionAnalysis(Submission $submission, array $telemetry): bool
+    {
+        if ($submission->status === 'accepted') {
+            return true;
+        }
+
+        $threshold = (int) config('ai.analysis.failed_attempts_threshold', 3);
+        $attemptsInSession = max(
+            (int) data_get($telemetry, 'submit_attempts', 0),
+            (int) data_get($telemetry, 'attempts_in_session', 0)
+        );
+
+        if ($attemptsInSession >= $threshold) {
+            return true;
+        }
+
+        $failedCount = Submission::query()
+            ->where('problem_id', $submission->problem_id)
+            ->where('student_id', $submission->student_id)
+            ->where('status', '!=', 'accepted')
+            ->count();
+
+        return $failedCount >= $threshold;
+    }
+
+    /**
+     * Append the current submission's evaluation outcome to error_counts and error_timeline.
+     *
+     * @param  array<string, mixed>  $telemetry
+     * @param  array<string, mixed>  $evaluation
+     * @return array<string, mixed>
+     */
+    private function enrichTelemetryWithOutcome(array $telemetry, array $evaluation): array
+    {
+        $status = (string) ($evaluation['status'] ?? '');
+        $atSec = (int) ($telemetry['session_duration_sec'] ?? $telemetry['session_elapsed_seconds'] ?? 0);
+
+        $errorCounts = is_array($telemetry['error_counts'] ?? null)
+            ? $telemetry['error_counts']
+            : [
+                'compilation_error' => 0,
+                'wrong_answer' => 0,
+                'runtime_error' => 0,
+                'time_limit_exceeded' => 0,
+            ];
+
+        if (array_key_exists($status, $errorCounts)) {
+            $errorCounts[$status] = (int) $errorCounts[$status] + 1;
+        }
+        $telemetry['error_counts'] = $errorCounts;
+
+        $timeline = is_array($telemetry['error_timeline'] ?? null) ? $telemetry['error_timeline'] : [];
+
+        if (count($timeline) < 50) {
+            if ($status === 'compilation_error') {
+                $firstLine = collect(explode("\n", (string) ($evaluation['compiler_output'] ?? '')))
+                    ->map(fn (string $line) => trim($line))
+                    ->first(fn (string $line) => $line !== '');
+
+                $timeline[] = [
+                    'at_sec' => $atSec,
+                    'type' => 'compilation_error',
+                    'summary' => $firstLine ? mb_substr($firstLine, 0, 160) : 'Compilation error',
+                ];
+            } else {
+                $results = is_array($evaluation['results'] ?? null) ? $evaluation['results'] : [];
+                $passed = count(array_filter(
+                    $results,
+                    fn (array $r) => ($r['status'] ?? null) === 'passed'
+                ));
+
+                $timeline[] = [
+                    'at_sec' => $atSec,
+                    'type' => $status,
+                    'passed' => $passed,
+                    'total' => count($results),
+                ];
+            }
+        }
+
+        $telemetry['error_timeline'] = $timeline;
+
+        return $telemetry;
     }
 
     private function canAccessProblem(Profile $profile, Problem $problem): bool

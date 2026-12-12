@@ -1,12 +1,13 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import Editor from '@monaco-editor/react'
+import Editor, { type OnMount } from '@monaco-editor/react'
 import {
   submitSolution,
   type EvaluationResult,
   type SubmissionRecord,
 } from './actions'
+import type { SessionTelemetryPayload } from './useSessionTelemetry'
 
 export const STARTER_CODE: Record<string, string> = {
   cpp: `#include <iostream>
@@ -63,7 +64,8 @@ export default function CodeWorkspace({
   onLanguageChange,
   code,
   onCodeChange,
-  tutorSessionId,
+  onEditorContentChange,
+  buildSubmissionTelemetry,
   onEvaluationComplete,
 }: {
   problemId: string
@@ -73,34 +75,39 @@ export default function CodeWorkspace({
   onLanguageChange: (lang: 'cpp') => void
   code: string
   onCodeChange: (nextCode: string) => void
-  tutorSessionId: string | null
+  onEditorContentChange: (insertedChars: number, isProgrammatic?: boolean) => void
+  buildSubmissionTelemetry: (codeLength: number) => SessionTelemetryPayload
   onEvaluationComplete: (evaluation: EvaluationResult) => void
 }) {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null)
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>(initialSubmissions)
+  const isResettingRef = useRef<boolean>(false)
 
-  //telemetrie pentru agentul AI
-  const sessionStartedAt = useRef<number>(Date.now())
-  const attemptsCount = useRef<number>(0)
+  const handleEditorMount: OnMount = (editor) => {
+    editor.onDidChangeModelContent((event) => {
+      const insertedChars = event.changes.reduce((sum, change) => sum + change.text.length, 0)
+      onEditorContentChange(insertedChars, isResettingRef.current)
+      isResettingRef.current = false
+    })
+  }
+
+  function handleResetCode() {
+    isResettingRef.current = true
+    onCodeChange(STARTER_CODE[language] ?? '')
+  }
 
   async function handleSubmit() {
     setIsSubmitting(true)
     setError(null)
-    attemptsCount.current += 1
 
-    const elapsedSeconds = Math.round((Date.now() - sessionStartedAt.current) / 1000)
+    const telemetry = buildSubmissionTelemetry(code.length)
 
     const result = await submitSolution(problemId, {
       source_code: code,
       coding_language: language,
-      telemetry: {
-        session_elapsed_seconds: elapsedSeconds,
-        attempts_in_session: attemptsCount.current,
-        code_length: code.length,
-        tutor_session_id: tutorSessionId,
-      },
+      telemetry,
     })
 
     setIsSubmitting(false)
@@ -134,7 +141,7 @@ export default function CodeWorkspace({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onCodeChange(STARTER_CODE[language] ?? '')}
+              onClick={handleResetCode}
               disabled={isSubmitting}
               className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
             >
@@ -157,6 +164,7 @@ export default function CodeWorkspace({
             language="cpp"
             theme="vs-dark"
             value={code}
+            onMount={handleEditorMount}
             onChange={(value) => onCodeChange(value ?? '')}
             options={{
               fontSize: 14,

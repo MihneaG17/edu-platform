@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import CodeWorkspace, { STARTER_CODE } from './CodeWorkspace'
 import TutorChatPanel from './TutorChatPanel'
+import { useSessionTelemetry } from './useSessionTelemetry'
 import type {
   EvaluationResult,
   SubmissionRecord,
@@ -64,10 +65,26 @@ export default function ProblemWorkspace({
   const [language, setLanguage] = useState<'cpp'>('cpp')
   const [code, setCode] = useState<string>(STARTER_CODE.cpp ?? '')
   const [lastEvaluationError, setLastEvaluationError] = useState<string | null>(null)
-  const [tutorSession, setTutorSession] = useState<TutorSessionRecord | null>(initialTutorSession)
+
+  const initialMaxHintLevel = initialTutorMessages.reduce(
+    (max, msg) => (msg.hint_level && msg.hint_level > max ? msg.hint_level : max),
+    0
+  )
+  const initialTutorCount = initialTutorMessages.filter((m) => m.sender === 'tutor').length
+
+  const telemetry = useSessionTelemetry({
+    tutorSessionId: initialTutorSession?.id ?? null,
+    tutorMessagesCount: initialTutorCount,
+    maxHintLevelUsed: initialMaxHintLevel,
+  })
 
   function handleEvaluationComplete(evaluation: EvaluationResult) {
+    telemetry.recordEvaluationOutcome(evaluation)
     setLastEvaluationError(extractEvaluationError(evaluation))
+  }
+
+  function handleTutorInteraction(session: TutorSessionRecord, hintLevel: 1 | 2 | 3) {
+    telemetry.recordTutorInteraction(session.id, hintLevel)
   }
 
   return (
@@ -81,7 +98,8 @@ export default function ProblemWorkspace({
           onLanguageChange={setLanguage}
           code={code}
           onCodeChange={setCode}
-          tutorSessionId={tutorSession?.id ?? null}
+          onEditorContentChange={telemetry.recordEditorChange}
+          buildSubmissionTelemetry={telemetry.buildSubmissionTelemetry}
           onEvaluationComplete={handleEvaluationComplete}
         />
       </div>
@@ -92,9 +110,9 @@ export default function ProblemWorkspace({
           code={code}
           language={language}
           lastEvaluationError={lastEvaluationError}
-          initialSession={tutorSession}
+          initialSession={initialTutorSession}
           initialMessages={initialTutorMessages}
-          onSessionChange={setTutorSession}
+          onTutorInteraction={handleTutorInteraction}
         />
       </div>
     </section>

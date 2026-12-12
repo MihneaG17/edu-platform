@@ -114,7 +114,9 @@ class ProblemController extends Controller
         }
 
         if ($request->boolean('include_tutor_session')) {
-            $tutorSession = TutorSession::with('messages')
+            /** @var TutorSession|null $tutorSession */
+            $tutorSession = TutorSession::query()
+                ->with('messages')
                 ->where('problem_id', $problem->id)
                 ->where('student_id', $profile->id)
                 ->orderByDesc('created_at')

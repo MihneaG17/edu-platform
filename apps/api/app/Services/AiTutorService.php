@@ -380,15 +380,22 @@ TXT;
             }
 
             // Lightweight text fallback when materials exist without embeddings yet.
-            $materials = ClassroomMaterial::where('classroom_id', $problem->classroom_id)
+            /** @var Collection<int, ClassroomMaterial> $materials */
+            $materials = ClassroomMaterial::query()
+                ->where('classroom_id', $problem->classroom_id)
                 ->orderByDesc('created_at')
                 ->limit($limit)
                 ->get(['title', 'content_text']);
 
-            return $materials->map(fn(ClassroomMaterial $mat) => [
-                'title' => $mat->title,
-                'excerpt' => $this->truncate($mat->content_text, 1000),
-            ])->all();
+            $excerpts = [];
+            foreach ($materials as $mat) {
+                $excerpts[] = [
+                    'title' => (string) $mat->title,
+                    'excerpt' => $this->truncate((string) $mat->content_text, 1000),
+                ];
+            }
+
+            return $excerpts;
         } catch (Throwable $e) {
             Log::debug('Skipped classroom_materials RAG lookup', ['error' => $e->getMessage()]);
 

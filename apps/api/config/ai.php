@@ -25,4 +25,11 @@ return [
         'max_message_chars' => 2000,
         'max_rag_chunks' => 3,
     ],
+
+    'analysis' => [
+        'timeout_seconds' => (int) env('AI_ANALYSIS_TIMEOUT', 45),
+        'max_code_chars' => 8000,
+        'max_tutor_messages' => 20,
+        'failed_attempts_threshold' => 3,
+    ],
 ];

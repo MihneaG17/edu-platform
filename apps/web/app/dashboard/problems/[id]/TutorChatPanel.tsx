@@ -136,7 +136,7 @@ export default function TutorChatPanel({
   lastEvaluationError,
   initialSession,
   initialMessages,
-  onSessionChange,
+  onTutorInteraction,
 }: {
   problemId: string
   code: string
@@ -144,7 +144,7 @@ export default function TutorChatPanel({
   lastEvaluationError: string | null
   initialSession: TutorSessionRecord | null
   initialMessages: TutorMessageRecord[]
-  onSessionChange: (session: TutorSessionRecord) => void
+  onTutorInteraction: (session: TutorSessionRecord, hintLevel: 1 | 2 | 3) => void
 }) {
   const [session, setSession] = useState<TutorSessionRecord | null>(initialSession)
   const [messages, setMessages] = useState<TutorMessageRecord[]>(initialMessages)
@@ -208,7 +208,7 @@ export default function TutorChatPanel({
     }
 
     setSession(result.session)
-    onSessionChange(result.session)
+    onTutorInteraction(result.session, levelToUse)
     setMessages((prev) => [
       ...prev.filter((m) => m.id !== optimisticId),
       result.student_message,

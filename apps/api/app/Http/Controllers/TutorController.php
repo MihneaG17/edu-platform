@@ -29,7 +29,9 @@ class TutorController extends Controller
             return response()->json(['message' => 'Nu ai acces la această problemă.'], 403);
         }
 
-        $session = TutorSession::with('messages')
+        /** @var TutorSession|null $session */
+        $session = TutorSession::query()
+            ->with('messages')
             ->where('problem_id', $problem->id)
             ->where('student_id', $profile->id)
             ->orderByDesc('created_at')
@@ -73,7 +75,9 @@ class TutorController extends Controller
         $sourceCode = $validated['source_code'] ?? null;
         $errorContext = $validated['last_evaluation_error'] ?? null;
 
-        $session = TutorSession::where('problem_id', $problem->id)
+        /** @var TutorSession|null $session */
+        $session = TutorSession::query()
+            ->where('problem_id', $problem->id)
             ->where('student_id', $profile->id)
             ->orderByDesc('created_at')
             ->first();
@@ -155,7 +159,8 @@ class TutorController extends Controller
             'helpful' => ['required', 'boolean'],
         ]);
 
-        $message = TutorMessage::with('session')->find($messageId);
+        /** @var TutorMessage|null $message */
+        $message = TutorMessage::query()->with('session')->find($messageId);
 
         if (! $message || $message->sender !== 'tutor') {
             return response()->json(['message' => 'Mesajul tutorului nu a fost găsit.'], 404);

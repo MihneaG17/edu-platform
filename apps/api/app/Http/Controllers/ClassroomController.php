@@ -23,6 +23,7 @@ class ClassroomController extends Controller
         }
 
         return response()->json([
+            'profile' => $profile->only(['id', 'first_name', 'last_name', 'email', 'role', 'xp_points', 'current_streak']),
             'classrooms' => $classrooms,
         ]);
     }
@@ -103,6 +104,7 @@ class ClassroomController extends Controller
             }
         }
         return response()->json([
+            'viewer_role' => $profile->role,
             'classroom' => $classroom,
         ]);
     }

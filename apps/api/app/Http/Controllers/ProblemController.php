@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Classroom;
 use App\Models\Problem;
 use App\Models\Profile;
+use App\Models\Submission;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -92,8 +93,25 @@ class ProblemController extends Controller
             $problem->setRelation('testCases', $problem->publicTestCases()->get());
         }
 
-        return response()->json([
+        $response = [
+            'viewer_role' => $profile->role,
             'problem' => $problem,
-        ]);
+        ];
+
+        if ($request->boolean('include_submissions')) {
+            $submissionsQuery = Submission::where('problem_id', $problem->id)
+                ->orderByDesc('created_at')
+                ->limit(20);
+
+            if ($profile->role === 'teacher') {
+                $submissionsQuery->with('student:id,first_name,last_name,email');
+            } else {
+                $submissionsQuery->where('student_id', $profile->id);
+            }
+
+            $response['submissions'] = $submissionsQuery->get();
+        }
+
+        return response()->json($response);
     }
 }

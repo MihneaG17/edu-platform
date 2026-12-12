@@ -76,11 +76,11 @@ class Problem extends Model
 
     public function testCases(): HasMany
     {
-        return $this->hasMany(TestCases::class, 'problem_id');
+        return $this->hasMany(TestCase::class, 'problem_id');
     }
 
     public function publicTestCases(): HasMany
     {
-        return $this->hasMany(TestCases::class, 'problem_id')->where('is_hidden', false);
+        return $this->hasMany(TestCase::class, 'problem_id')->where('is_hidden', false);
     }
 }

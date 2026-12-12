@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { createClient, getAuthUser } from '../../../../utils/supabase/server'
+import { getAuthUser } from '../../../../utils/supabase/server'
 import { fetchLaravelApi } from '../../../../utils/api/server'
 import CodeWorkspace from './CodeWorkspace'
 import type { SubmissionRecord } from './actions'
@@ -38,27 +38,19 @@ export default async function ProblemDetailPage(props: {
         redirect('/login')
     }
 
-    const supabase = await createClient()
-    const [{ data: profile }, problemData, submissionsData] = await Promise.all([
-        supabase
-            .from('profiles')
-            .select('role')
-            .eq('id', user.id)
-            .single(),
-        fetchLaravelApi<{ problem: ProblemDetail }>(`/api/problems/${id}`).catch(() => null),
-        fetchLaravelApi<{ submissions: SubmissionRecord[] }>(
-            `/api/problems/${id}/submissions`
-        ).catch(() => null),
-    ])
-
-    const isTeacher = profile?.role === 'teacher'
+    const problemData = await fetchLaravelApi<{
+        viewer_role?: string
+        problem: ProblemDetail
+        submissions?: SubmissionRecord[]
+    }>(`/api/problems/${id}?include_submissions=1`).catch(() => null)
 
     if (!problemData) {
         redirect('/dashboard?error=' + encodeURIComponent('Nu ai acces la această problemă.'))
     }
 
+    const isTeacher = problemData.viewer_role === 'teacher'
     const problem = problemData.problem
-    const initialSubmissions: SubmissionRecord[] = submissionsData?.submissions ?? []
+    const initialSubmissions: SubmissionRecord[] = problemData.submissions ?? []
 
     return (
         <div className="min-h-screen bg-zinc-50 font-sans text-zinc-900">

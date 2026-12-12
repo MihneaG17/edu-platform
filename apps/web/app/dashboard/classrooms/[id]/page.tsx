@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { createClient, getAuthUser } from '../../../../utils/supabase/server'
+import { getAuthUser } from '../../../../utils/supabase/server'
 import { fetchLaravelApi } from '../../../../utils/api/server'
 import { createProblem } from './actions'
 
@@ -40,18 +40,16 @@ export default async function ClassroomDetailPage(props: {
         redirect('/login')
     }
 
-    const supabase = await createClient()
-    const [{ data: profile }, classroomRes] = await Promise.all([
-        supabase.from('profiles').select('role').eq('id', user.id).single(),
-        fetchLaravelApi<{ classroom: ClassroomDetail }>(`/api/classrooms/${id}`).catch(() => null),
-    ])
-
-    const isTeacher = profile?.role === 'teacher'
+    const classroomRes = await fetchLaravelApi<{
+        viewer_role?: string
+        classroom: ClassroomDetail
+    }>(`/api/classrooms/${id}`).catch(() => null)
 
     if (!classroomRes) {
         redirect('/dashboard?error=' + encodeURIComponent('Nu ai acces la aceasta clasa'))
     }
 
+    const isTeacher = classroomRes.viewer_role === 'teacher'
     const classroom = classroomRes.classroom
 
     const createProblemForClassroom = createProblem.bind(null, classroom.id)

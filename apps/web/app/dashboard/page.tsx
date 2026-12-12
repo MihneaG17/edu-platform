@@ -5,6 +5,14 @@ import { signout } from '../login/actions'
 import { fetchLaravelApi } from '../../utils/api/server'
 import { createClassroom, joinClassroom } from './actions'
 
+type ProfileSummary = {
+    first_name: string | null
+    last_name: string | null
+    role: string | null
+    xp_points: number | null
+    current_streak: number | null
+}
+
 type Classroom = {
     id: string
     name: string
@@ -26,24 +34,37 @@ export default async function DashboardPage(props: {
         redirect('/login')
     }
 
-    const supabase = await createClient()
-    const [{ data: profile }, classroomsRes] = await Promise.all([
-        supabase
+    let profile: ProfileSummary | null = null
+    let classrooms: Classroom[] = []
+    let apiError: string | null = null
+
+    try {
+        const data = await fetchLaravelApi<{
+            profile?: ProfileSummary
+            classrooms: Classroom[]
+        }>('/api/classrooms')
+        classrooms = data.classrooms
+        profile = data.profile ?? null
+    } catch (err: unknown) {
+        apiError =
+            err instanceof Error && err.message.startsWith('Laravel API error')
+                ? err.message
+                : 'Nu se poate comunica cu API-ul Laravel (verifică php artisan serve).'
+    }
+
+    if (!profile) {
+        const supabase = await createClient()
+        const { data } = await supabase
             .from('profiles')
             .select('first_name, last_name, role, xp_points, current_streak')
             .eq('id', user.id)
-            .single(),
-        fetchLaravelApi<{ classrooms: Classroom[] }>('/api/classrooms').catch(() => null),
-    ])
+            .single()
+        profile = data
+    }
 
     const isTeacher = profile?.role === 'teacher'
     const fullName =
         [profile?.first_name, profile?.last_name].filter(Boolean).join(' ') || user.email
-
-    const classrooms: Classroom[] = classroomsRes ? classroomsRes.classrooms : []
-    const apiError: string | null = classroomsRes
-        ? null
-        : 'Nu se poate comunica cu API-ul Laravel (verifică php artisan serve).'
 
     return (
         <div className="min-h-screen bg-zinc-50 font-sans text-zinc-900">

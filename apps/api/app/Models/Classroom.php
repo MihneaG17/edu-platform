@@ -12,7 +12,7 @@ class Classroom extends Model
 {
     use HasUuids;
 
-    protected $table = 'classroom';
+    protected $table = 'classrooms';
 
     public const UPDATED_AT = null;
 

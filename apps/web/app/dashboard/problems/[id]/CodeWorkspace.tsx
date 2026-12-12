@@ -8,7 +8,7 @@ import {
   type SubmissionRecord,
 } from './actions'
 
-const STARTER_CODE: Record<string, string> = {
+export const STARTER_CODE: Record<string, string> = {
   cpp: `#include <iostream>
 using namespace std;
 
@@ -59,13 +59,23 @@ export default function CodeWorkspace({
   problemId,
   initialSubmissions,
   isTeacher,
+  language,
+  onLanguageChange,
+  code,
+  onCodeChange,
+  tutorSessionId,
+  onEvaluationComplete,
 }: {
   problemId: string
   initialSubmissions: SubmissionRecord[]
   isTeacher: boolean
+  language: 'cpp'
+  onLanguageChange: (lang: 'cpp') => void
+  code: string
+  onCodeChange: (nextCode: string) => void
+  tutorSessionId: string | null
+  onEvaluationComplete: (evaluation: EvaluationResult) => void
 }) {
-  const [language, setLanguage] = useState<'cpp'>('cpp')
-  const [code, setCode] = useState<string>(STARTER_CODE.cpp ?? '')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null)
@@ -89,6 +99,7 @@ export default function CodeWorkspace({
         session_elapsed_seconds: elapsedSeconds,
         attempts_in_session: attemptsCount.current,
         code_length: code.length,
+        tutor_session_id: tutorSessionId,
       },
     })
 
@@ -101,6 +112,7 @@ export default function CodeWorkspace({
 
     setEvaluation(result.evaluation)
     setSubmissions((prev) => [result.submission, ...prev])
+    onEvaluationComplete(result.evaluation)
   }
 
   return (
@@ -112,7 +124,7 @@ export default function CodeWorkspace({
             <span className="text-sm font-semibold text-zinc-800">Editor de cod</span>
             <select
               value={language}
-              onChange={(e) => setLanguage(e.target.value as 'cpp')}
+              onChange={(e) => onLanguageChange(e.target.value as 'cpp')}
               className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700"
             >
               <option value="cpp">C++ 17 (GCC 14)</option>
@@ -122,7 +134,7 @@ export default function CodeWorkspace({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setCode(STARTER_CODE[language] ?? '')}
+              onClick={() => onCodeChange(STARTER_CODE[language] ?? '')}
               disabled={isSubmitting}
               className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
             >
@@ -145,7 +157,7 @@ export default function CodeWorkspace({
             language="cpp"
             theme="vs-dark"
             value={code}
-            onChange={(value) => setCode(value ?? '')}
+            onChange={(value) => onCodeChange(value ?? '')}
             options={{
               fontSize: 14,
               minimap: { enabled: false },

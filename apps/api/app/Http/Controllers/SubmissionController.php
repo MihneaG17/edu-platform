@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Problem;
 use App\Models\Profile;
 use App\Models\Submission;
+use App\Models\TutorSession;
 use App\Services\CodeRunnerService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -90,6 +91,15 @@ class SubmissionController extends Controller
             'memory_used_kb' => null,
             'telemetry' => $validated['telemetry'] ?? [],
         ]);
+
+        // Link active tutor session to the latest submission if present
+        $tutorSessionId = data_get($validated, 'telemetry.tutor_session_id');
+        if (is_string($tutorSessionId) && $tutorSessionId !== '') {
+            TutorSession::where('id', $tutorSessionId)
+                ->where('problem_id', $problem->id)
+                ->where('student_id', $profile->id)
+                ->update(['submission_id' => $submission->id]);
+        }
 
         return response()->json([
             'submission' => $submission,

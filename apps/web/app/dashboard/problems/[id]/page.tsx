@@ -2,8 +2,12 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { getAuthUser } from '../../../../utils/supabase/server'
 import { fetchLaravelApi } from '../../../../utils/api/server'
-import CodeWorkspace from './CodeWorkspace'
-import type { SubmissionRecord } from './actions'
+import ProblemWorkspace from './ProblemWorkspace'
+import type {
+    SubmissionRecord,
+    TutorMessageRecord,
+    TutorSessionRecord,
+} from './actions'
 
 type TestCase = {
     id: string
@@ -42,7 +46,9 @@ export default async function ProblemDetailPage(props: {
         viewer_role?: string
         problem: ProblemDetail
         submissions?: SubmissionRecord[]
-    }>(`/api/problems/${id}?include_submissions=1`).catch(() => null)
+        tutor_session?: TutorSessionRecord | null
+        tutor_messages?: TutorMessageRecord[]
+    }>(`/api/problems/${id}?include_submissions=1&include_tutor_session=1`).catch(() => null)
 
     if (!problemData) {
         redirect('/dashboard?error=' + encodeURIComponent('Nu ai acces la această problemă.'))
@@ -51,6 +57,8 @@ export default async function ProblemDetailPage(props: {
     const isTeacher = problemData.viewer_role === 'teacher'
     const problem = problemData.problem
     const initialSubmissions: SubmissionRecord[] = problemData.submissions ?? []
+    const initialTutorSession: TutorSessionRecord | null = problemData.tutor_session ?? null
+    const initialTutorMessages: TutorMessageRecord[] = problemData.tutor_messages ?? []
 
     return (
         <div className="min-h-screen bg-zinc-50 font-sans text-zinc-900">
@@ -144,23 +152,13 @@ export default async function ProblemDetailPage(props: {
                     </div>
                 </section>
 
-                <section className="grid items-start gap-6 lg:grid-cols-3">
-                    <div className="lg:col-span-2">
-                        <CodeWorkspace
-                            problemId={problem.id}
-                            initialSubmissions={initialSubmissions}
-                            isTeacher={isTeacher}
-                        />
-                    </div>
-
-                    <div className="flex min-h-[472px] flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white p-8 text-center">
-                        <h2 className="text-base font-semibold text-zinc-800">Tutor AI</h2>
-                        <p className="mt-2 text-sm text-zinc-500">
-                            TBD: integrez aici chat-ul cu Tutorul AI care oferă indicii
-                            logice în timp real.
-                        </p>
-                    </div>
-                </section>
+                <ProblemWorkspace
+                    problemId={problem.id}
+                    initialSubmissions={initialSubmissions}
+                    initialTutorSession={initialTutorSession}
+                    initialTutorMessages={initialTutorMessages}
+                    isTeacher={isTeacher}
+                />
             </main>
         </div>
     )

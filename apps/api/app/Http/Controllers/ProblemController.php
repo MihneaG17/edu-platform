@@ -6,6 +6,7 @@ use App\Models\Classroom;
 use App\Models\Problem;
 use App\Models\Profile;
 use App\Models\Submission;
+use App\Models\TutorSession;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -110,6 +111,19 @@ class ProblemController extends Controller
             }
 
             $response['submissions'] = $submissionsQuery->get();
+        }
+
+        if ($request->boolean('include_tutor_session')) {
+            $tutorSession = TutorSession::with('messages')
+                ->where('problem_id', $problem->id)
+                ->where('student_id', $profile->id)
+                ->orderByDesc('created_at')
+                ->first();
+
+            $response['tutor_session'] = $tutorSession
+                ? $tutorSession->only(['id', 'problem_id', 'student_id', 'submission_id', 'hints_given_count', 'created_at'])
+                : null;
+            $response['tutor_messages'] = $tutorSession ? $tutorSession->messages : [];
         }
 
         return response()->json($response);

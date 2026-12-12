@@ -42,6 +42,25 @@ export type SubmissionRecord = {
   }
 }
 
+export type TutorSessionRecord = {
+  id: string
+  problem_id: string
+  student_id: string
+  submission_id: string | null
+  hints_given_count: number
+  created_at: string
+}
+
+export type TutorMessageRecord = {
+  id: string
+  session_id: string
+  sender: 'student' | 'tutor'
+  content: string
+  hint_level: 1 | 2 | 3 | null
+  helpful: boolean | null
+  created_at: string
+}
+
 export type SubmitSolutionResponse =
   | {
       ok: true
@@ -52,6 +71,57 @@ export type SubmitSolutionResponse =
       ok: false
       error: string
     }
+
+export type SendTutorMessageResponse =
+  | {
+      ok: true
+      session: TutorSessionRecord
+      student_message: TutorMessageRecord
+      tutor_message: TutorMessageRecord
+    }
+  | {
+      ok: false
+      error: string
+    }
+
+export type TutorFeedbackResponse =
+  | {
+      ok: true
+      message: TutorMessageRecord
+    }
+  | {
+      ok: false
+      error: string
+    }
+
+function extractApiErrorMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) {
+    return fallback
+  }
+
+  const match = error.message.match(/^Laravel API error \((\d+)\):\s*(.*)$/s)
+  if (!match) {
+    return error.message || fallback
+  }
+
+  const status = Number(match[1])
+  const rawBody = match[2] ?? ''
+
+  if (status === 429) {
+    return 'Ai trimis prea multe mesaje într-un timp scurt. Așteaptă puțin și încearcă din nou.'
+  }
+
+  try {
+    const parsed = JSON.parse(rawBody) as { message?: string }
+    if (parsed.message) {
+      return parsed.message
+    }
+  } catch {
+    // Non-JSON error body
+  }
+
+  return error.message || fallback
+}
 
 export async function submitSolution(
   problemId: string,
@@ -80,10 +150,71 @@ export async function submitSolution(
       evaluation: data.evaluation,
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Eroare la evaluare.'
     return {
       ok: false,
-      error: message,
+      error: extractApiErrorMessage(error, 'Eroare la evaluare.'),
+    }
+  }
+}
+
+export async function sendTutorMessage(
+  problemId: string,
+  payload: {
+    message: string
+    source_code: string
+    coding_language: string
+    last_evaluation_error: string | null
+    requested_hint_level: 1 | 2 | 3
+  }
+): Promise<SendTutorMessageResponse> {
+  if (!payload.message.trim()) {
+    return { ok: false, error: 'Scrie o întrebare pentru Tutorul AI.' }
+  }
+
+  try {
+    const data = await fetchLaravelApi<{
+      session: TutorSessionRecord
+      student_message: TutorMessageRecord
+      tutor_message: TutorMessageRecord
+    }>(`/api/problems/${problemId}/tutor/messages`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+
+    return {
+      ok: true,
+      session: data.session,
+      student_message: data.student_message,
+      tutor_message: data.tutor_message,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error: extractApiErrorMessage(error, 'Nu s-a putut contacta Tutorul AI.'),
+    }
+  }
+}
+
+export async function submitTutorFeedback(
+  messageId: string,
+  helpful: boolean
+): Promise<TutorFeedbackResponse> {
+  try {
+    const data = await fetchLaravelApi<{
+      message: TutorMessageRecord
+    }>(`/api/tutor/messages/${messageId}/feedback`, {
+      method: 'PATCH',
+      body: JSON.stringify({ helpful }),
+    })
+
+    return {
+      ok: true,
+      message: data.message,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error: extractApiErrorMessage(error, 'Nu s-a putut salva feedback-ul.'),
     }
   }
 }

@@ -1,11 +1,8 @@
 import Link from 'next/link'
-import { createClient } from '../utils/supabase/server'
+import { getAuthUser } from '../utils/supabase/server'
 
 export default async function Home() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+  const user = await getAuthUser()
 
   return (
     <div className="flex min-h-screen flex-col bg-zinc-50 font-sans text-zinc-900">

@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { createClient } from '../../../../utils/supabase/server'
+import { createClient, getAuthUser } from '../../../../utils/supabase/server'
 import { fetchLaravelApi } from '../../../../utils/api/server'
 import { createProblem } from './actions'
 
@@ -30,27 +30,29 @@ export default async function ClassroomDetailPage(props: {
     params: Promise<{ id: string }>
     searchParams: Promise<{ error?: string; success?: string }>
 }) {
-    const { id } = await props.params
-    const searchParams = await props.searchParams
-
-    const supabase = await createClient()
-    const { data: { user }, } = await supabase.auth.getUser()
+    const [{ id }, searchParams, user] = await Promise.all([
+        props.params,
+        props.searchParams,
+        getAuthUser(),
+    ])
 
     if (!user) {
         redirect('/login')
     }
 
-    const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
+    const supabase = await createClient()
+    const [{ data: profile }, classroomRes] = await Promise.all([
+        supabase.from('profiles').select('role').eq('id', user.id).single(),
+        fetchLaravelApi<{ classroom: ClassroomDetail }>(`/api/classrooms/${id}`).catch(() => null),
+    ])
 
     const isTeacher = profile?.role === 'teacher'
 
-    let classroom: ClassroomDetail | null = null
-    try {
-        const data = await fetchLaravelApi<{ classroom: ClassroomDetail }>(`/api/classrooms/${id}`)
-        classroom = data.classroom
-    } catch {
+    if (!classroomRes) {
         redirect('/dashboard?error=' + encodeURIComponent('Nu ai acces la aceasta clasa'))
     }
+
+    const classroom = classroomRes.classroom
 
     const createProblemForClassroom = createProblem.bind(null, classroom.id)
 

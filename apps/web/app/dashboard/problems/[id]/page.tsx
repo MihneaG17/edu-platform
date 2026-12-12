@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { createClient } from '../../../../utils/supabase/server'
+import { createClient, getAuthUser } from '../../../../utils/supabase/server'
 import { fetchLaravelApi } from '../../../../utils/api/server'
 import CodeWorkspace from './CodeWorkspace'
 import type { SubmissionRecord } from './actions'
@@ -32,42 +32,33 @@ type ProblemDetail = {
 export default async function ProblemDetailPage(props: {
     params: Promise<{ id: string }>
 }) {
-    const { id } = await props.params
-    const supabase = await createClient()
-
-    const {
-        data: { user },
-    } = await supabase.auth.getUser()
+    const [{ id }, user] = await Promise.all([props.params, getAuthUser()])
 
     if (!user) {
         redirect('/login')
     }
 
-    const { data: profile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single()
+    const supabase = await createClient()
+    const [{ data: profile }, problemData, submissionsData] = await Promise.all([
+        supabase
+            .from('profiles')
+            .select('role')
+            .eq('id', user.id)
+            .single(),
+        fetchLaravelApi<{ problem: ProblemDetail }>(`/api/problems/${id}`).catch(() => null),
+        fetchLaravelApi<{ submissions: SubmissionRecord[] }>(
+            `/api/problems/${id}/submissions`
+        ).catch(() => null),
+    ])
 
     const isTeacher = profile?.role === 'teacher'
 
-    let problem: ProblemDetail | null = null
-    try {
-        const data = await fetchLaravelApi<{ problem: ProblemDetail }>(`/api/problems/${id}`)
-        problem = data.problem
-    } catch {
+    if (!problemData) {
         redirect('/dashboard?error=' + encodeURIComponent('Nu ai acces la această problemă.'))
     }
 
-    let initialSubmissions: SubmissionRecord[] = []
-    try {
-        const subData = await fetchLaravelApi<{ submissions: SubmissionRecord[] }>(
-            `/api/problems/${id}/submissions`
-        )
-        initialSubmissions = subData.submissions
-    } catch {
-        initialSubmissions = []
-    }
+    const problem = problemData.problem
+    const initialSubmissions: SubmissionRecord[] = submissionsData?.submissions ?? []
 
     return (
         <div className="min-h-screen bg-zinc-50 font-sans text-zinc-900">

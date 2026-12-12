@@ -1,15 +1,22 @@
+import { cache } from 'react'
 import { createClient } from '../supabase/server'
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://127.0.0.1:8000'
+
+const getAccessToken = cache(async (): Promise<string | null> => {
+    const supabase = await createClient()
+    const {
+        data: { session },
+    } = await supabase.auth.getSession()
+
+    return session?.access_token ?? null
+})
 
 export async function fetchLaravelApi<T>(
     path: string,
     options: RequestInit = {}
 ): Promise<T> {
-    const supabase = await createClient()
-    const {
-        data: { session },
-    } = await supabase.auth.getSession()
+    const accessToken = await getAccessToken()
 
     const headers = new Headers(options.headers)
     headers.set('Accept', 'application/json')
@@ -18,8 +25,8 @@ export async function fetchLaravelApi<T>(
         headers.set('Content-Type', 'application/json')
     }
 
-    if (session?.access_token) {
-        headers.set('Authorization', `Bearer ${session.access_token}`)
+    if (accessToken) {
+        headers.set('Authorization', `Bearer ${accessToken}`)
     }
 
     const response = await fetch(`${API_BASE_URL}${path}`, {

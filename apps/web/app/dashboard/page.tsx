@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { createClient } from '../../utils/supabase/server'
+import { createClient, getAuthUser } from '../../utils/supabase/server'
 import { signout } from '../login/actions'
 import { fetchLaravelApi } from '../../utils/api/server'
 import { createClassroom, joinClassroom } from './actions'
@@ -20,34 +20,30 @@ type Classroom = {
 export default async function DashboardPage(props: {
     searchParams: Promise<{ error?: string; success?: string }>
 }) {
-    const searchParams = await props.searchParams
-    const supabase = await createClient()
-
-    const { data: { user }, } = await supabase.auth.getUser()
+    const [searchParams, user] = await Promise.all([props.searchParams, getAuthUser()])
 
     if (!user) {
         redirect('/login')
     }
 
-    const { data: profile } = await supabase
-        .from('profiles')
-        .select('first_name, last_name, role, xp_points, current_streak')
-        .eq('id', user.id)
-        .single()
+    const supabase = await createClient()
+    const [{ data: profile }, classroomsRes] = await Promise.all([
+        supabase
+            .from('profiles')
+            .select('first_name, last_name, role, xp_points, current_streak')
+            .eq('id', user.id)
+            .single(),
+        fetchLaravelApi<{ classrooms: Classroom[] }>('/api/classrooms').catch(() => null),
+    ])
 
     const isTeacher = profile?.role === 'teacher'
     const fullName =
         [profile?.first_name, profile?.last_name].filter(Boolean).join(' ') || user.email
 
-    let classrooms: Classroom[] = []
-    let apiError: string | null = null
-
-    try {
-        const data = await fetchLaravelApi<{ classrooms: Classroom[] }>('/api/classrooms')
-        classrooms = data.classrooms
-    } catch {
-        apiError = 'Nu se poate comunica cu API-ul Laravel (verifică php artisan serve).'
-    }
+    const classrooms: Classroom[] = classroomsRes ? classroomsRes.classrooms : []
+    const apiError: string | null = classroomsRes
+        ? null
+        : 'Nu se poate comunica cu API-ul Laravel (verifică php artisan serve).'
 
     return (
         <div className="min-h-screen bg-zinc-50 font-sans text-zinc-900">

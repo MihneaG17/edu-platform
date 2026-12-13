@@ -1,7 +1,7 @@
 'use client'
 
-import { useRef, useState } from 'react'
-import Editor, { type OnMount } from '@monaco-editor/react'
+import { useState } from 'react'
+import MonacoCodeEditor from './MonacoCodeEditor'
 import {
   submitSolution,
   type EvaluationResult,
@@ -83,18 +83,9 @@ export default function CodeWorkspace({
   const [error, setError] = useState<string | null>(null)
   const [evaluation, setEvaluation] = useState<EvaluationResult | null>(null)
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>(initialSubmissions)
-  const isResettingRef = useRef<boolean>(false)
-
-  const handleEditorMount: OnMount = (editor) => {
-    editor.onDidChangeModelContent((event) => {
-      const insertedChars = event.changes.reduce((sum, change) => sum + change.text.length, 0)
-      onEditorContentChange(insertedChars, isResettingRef.current)
-      isResettingRef.current = false
-    })
-  }
 
   function handleResetCode() {
-    isResettingRef.current = true
+    onEditorContentChange(0, true)
     onCodeChange(STARTER_CODE[language] ?? '')
   }
 
@@ -158,21 +149,12 @@ export default function CodeWorkspace({
           </div>
         </div>
 
-        <div className="h-[420px] w-full">
-          <Editor
-            height="100%"
-            language="cpp"
-            theme="vs-dark"
+        <div className="h-[420px] w-full bg-zinc-950">
+          <MonacoCodeEditor
             value={code}
-            onMount={handleEditorMount}
-            onChange={(value) => onCodeChange(value ?? '')}
-            options={{
-              fontSize: 14,
-              minimap: { enabled: false },
-              scrollBeyondLastLine: false,
-              automaticLayout: true,
-              tabSize: 4,
-            }}
+            language={language}
+            onChange={onCodeChange}
+            onContentChange={(insertedChars) => onEditorContentChange(insertedChars, false)}
           />
         </div>
       </div>

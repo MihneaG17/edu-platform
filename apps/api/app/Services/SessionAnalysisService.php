@@ -204,7 +204,7 @@ TXT;
             );
         }
 
-        $model = (string) config('ai.gemini.model', 'gemini-2.5-flash');
+        $model = (string) config('ai.gemini.model', 'gemini-3.5-flash-lite');
         $baseUrl = rtrim((string) config('ai.gemini.base_url', 'https://generativelanguage.googleapis.com/v1beta'), '/');
         $timeout = (int) config('ai.analysis.timeout_seconds', 45);
 

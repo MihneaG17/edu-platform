@@ -1,11 +1,10 @@
 <?php
 
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
-use App\Models\Profile;
 use App\Http\Controllers\AnalyticsController;
 use App\Http\Controllers\ClassroomController;
 use App\Http\Controllers\ProblemController;
+use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\SubmissionController;
 use App\Http\Controllers\TutorController;
 
@@ -19,18 +18,8 @@ Route::get('/health', function () {
 });
 
 Route::middleware('supabase.auth')->group(function () {
-    Route::get('/me', function (Request $request) {
-        $userId = $request->attributes->get('supabase_user_id');
-        $profile = Profile::find($userId);
-
-        if (!$profile) {
-            return response()->json(['message' => 'Profile not found.'], 404);
-        }
-
-        return response()->json([
-            'profile' => $profile,
-        ]);
-    });
+    Route::get('/me', [ProfileController::class, 'show']);
+    Route::patch('/me', [ProfileController::class, 'update']);
 
     Route::middleware('role:student,teacher')->group(function () {
         Route::get('/classrooms', [ClassroomController::class, 'index']);

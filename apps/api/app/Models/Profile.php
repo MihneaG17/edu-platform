@@ -13,6 +13,16 @@ class Profile extends Model
     public $incrementing = false;
     public const UPDATED_AT = null;
 
+    protected $fillable = [
+        'first_name',
+        'last_name',
+        'bio',
+        'school',
+        'grade_level',
+        'preferred_language',
+        'github_url',
+    ];
+
     public function taughtClassrooms(): HasMany
     {
         return $this->hasMany(Classroom::class, 'teacher_id');

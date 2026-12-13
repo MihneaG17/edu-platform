@@ -1,5 +1,3 @@
--- Step 5 (Chapter 3): Extended ai_session_analyses columns + Laravel Queue tables (database driver)
-
 ALTER TABLE ai_session_analyses
   ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'completed',
   ADD COLUMN IF NOT EXISTS independence_level TEXT,
@@ -32,7 +30,6 @@ END $$;
 CREATE INDEX IF NOT EXISTS idx_ai_session_analyses_status
   ON ai_session_analyses (status);
 
--- Laravel Queue tables (matches database/migrations/0001_01_01_000002_create_jobs_table.php)
 CREATE TABLE IF NOT EXISTS jobs (
   id BIGSERIAL PRIMARY KEY,
   queue VARCHAR(255) NOT NULL,

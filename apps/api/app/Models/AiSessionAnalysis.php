@@ -34,9 +34,6 @@ class AiSessionAnalysis extends Model
         ];
     }
 
-    /**
-     * Convert PostgreSQL TEXT[] literal ('{"tag1","tag2"}') to/from PHP array.
-     */
     protected function weaknesses(): Attribute
     {
         return Attribute::make(

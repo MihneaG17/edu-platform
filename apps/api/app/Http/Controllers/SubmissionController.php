@@ -109,7 +109,6 @@ class SubmissionController extends Controller
                 ->update(['submission_id' => $submission->id]);
         }
 
-        // Dispatch asynchronous AI session analysis on accepted OR after reaching failure threshold
         $analysisStatus = null;
         if ($this->shouldDispatchSessionAnalysis($submission, $telemetry)) {
             AiSessionAnalysis::query()->updateOrCreate(

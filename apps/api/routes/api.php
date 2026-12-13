@@ -3,6 +3,7 @@
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Models\Profile;
+use App\Http\Controllers\AnalyticsController;
 use App\Http\Controllers\ClassroomController;
 use App\Http\Controllers\ProblemController;
 use App\Http\Controllers\SubmissionController;
@@ -46,6 +47,9 @@ Route::middleware('supabase.auth')->group(function () {
     Route::middleware('role:teacher')->group(function () {
         Route::post('/classrooms', [ClassroomController::class, 'store']);
         Route::post('/classrooms/{classroomId}/problems', [ProblemController::class, 'store']);
+        Route::get('/classrooms/{id}/analytics', [AnalyticsController::class, 'classroomAnalytics']);
+        Route::get('/classrooms/{id}/students/{studentId}/report', [AnalyticsController::class, 'studentReport']);
+        Route::get('/submissions/{submissionId}/analysis', [AnalyticsController::class, 'submissionAnalysis']);
     });
 
     Route::middleware('role:student')->group(function () {

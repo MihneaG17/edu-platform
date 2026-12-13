@@ -66,8 +66,16 @@ export default async function ClassroomDetailPage(props: {
                     </div>
 
                     {isTeacher && (
-                        <div className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-700">
-                            Cod invitație: <span className="font-mono font-bold">{classroom.invite_code}</span>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <div className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-700">
+                                Cod invitație: <span className="font-mono font-bold">{classroom.invite_code}</span>
+                            </div>
+                            <Link
+                                href={`/dashboard/classrooms/${classroom.id}/analytics`}
+                                className="rounded-lg bg-black px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-zinc-800"
+                            >
+                                Analiză &amp; Rapoarte AI →
+                            </Link>
                         </div>
                     )}
                 </div>

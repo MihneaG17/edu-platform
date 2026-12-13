@@ -175,24 +175,41 @@ export default async function DashboardPage(props: {
                     ) : (
                         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                             {classrooms.map((classroom) => (
-                                <Link
+                                <div
                                     key={classroom.id}
-                                    href={`/dashboard/classrooms/${classroom.id}`}
-                                    className="block rounded-xl border border-zinc-200 bg-white p-6 shadow-sm hover:border-zinc-400 transition-colors"
+                                    className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-6 shadow-sm transition-colors hover:border-zinc-400"
                                 >
-                                    <div className="flex items-start justify-between gap-2">
-                                        <h3 className="font-semibold text-zinc-900">{classroom.name}</h3>
-                                        {isTeacher && (
-                                            <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono text-xs font-semibold text-zinc-700">
-                                                {classroom.invite_code}
-                                            </span>
-                                        )}
-                                    </div>
-                                    <div className="mt-4 flex items-center gap-4 text-xs text-zinc-500">
-                                        {isTeacher && <span>{classroom.students_count ?? 0} elevi</span>}
-                                        <span>{classroom.problems_count ?? 0} probleme</span>
-                                    </div>
-                                </Link>
+                                    <Link href={`/dashboard/classrooms/${classroom.id}`} className="block">
+                                        <div className="flex items-start justify-between gap-2">
+                                            <h3 className="font-semibold text-zinc-900">{classroom.name}</h3>
+                                            {isTeacher && (
+                                                <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono text-xs font-semibold text-zinc-700">
+                                                    {classroom.invite_code}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="mt-4 flex items-center gap-4 text-xs text-zinc-500">
+                                            {isTeacher && <span>{classroom.students_count ?? 0} elevi</span>}
+                                            <span>{classroom.problems_count ?? 0} probleme</span>
+                                        </div>
+                                    </Link>
+                                    {isTeacher && (
+                                        <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs">
+                                            <Link
+                                                href={`/dashboard/classrooms/${classroom.id}`}
+                                                className="font-medium text-zinc-600 hover:text-black"
+                                            >
+                                                Deschide clasa
+                                            </Link>
+                                            <Link
+                                                href={`/dashboard/classrooms/${classroom.id}/analytics`}
+                                                className="font-semibold text-zinc-900 hover:underline"
+                                            >
+                                                Analiză AI →
+                                            </Link>
+                                        </div>
+                                    )}
+                                </div>
                             ))}
                         </div>
                     )}

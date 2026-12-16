@@ -94,7 +94,10 @@ class ClassroomController extends Controller
             if ($classroom->teacher_id !== $profile->id) {
                 return response()->json(['message' => 'Nu ai acces la această clasă.'], 403);
             }
-            $classroom->load('students:id,first_name,last_name,email');
+            $classroom->load([
+                'students:id,first_name,last_name,email',
+                'problems.testCases',
+            ]);
         } else {
             $isEnrolled = $classroom->students()
                 ->where('profiles.id', $profile->id)

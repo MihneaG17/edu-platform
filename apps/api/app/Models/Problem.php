@@ -18,6 +18,8 @@ class Problem extends Model
 
     protected $fillable = [
         'classroom_id',
+        'lesson_id',
+        'is_public',
         'name',
         'description',
         'difficulty',
@@ -29,6 +31,7 @@ class Problem extends Model
     protected function casts(): array
     {
         return [
+            'is_public' => 'boolean',
             'time_limit_ms' => 'integer',
             'memory_limit_mb' => 'integer',
         ];
@@ -72,6 +75,11 @@ class Problem extends Model
     public function classroom(): BelongsTo
     {
         return $this->belongsTo(Classroom::class, 'classroom_id');
+    }
+
+    public function lesson(): BelongsTo
+    {
+        return $this->belongsTo(CurriculumLesson::class, 'lesson_id');
     }
 
     public function testCases(): HasMany

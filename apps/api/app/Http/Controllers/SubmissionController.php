@@ -44,6 +44,66 @@ class SubmissionController extends Controller
         ]);
     }
 
+    public function run(
+        Request $request,
+        string $problemId,
+        CodeRunnerService $runner
+    ): JsonResponse {
+        /** @var Profile $profile */
+        $profile = $request->attributes->get('profile');
+
+        /** @var Problem|null $problem */
+        $problem = Problem::query()->with(['classroom:id,teacher_id', 'publicTestCases'])->find($problemId);
+
+        if (! $problem) {
+            return response()->json(['message' => 'Problema nu a fost găsită.'], 404);
+        }
+
+        if (! $this->canAccessProblem($profile, $problem)) {
+            return response()->json(['message' => 'Nu ai acces la această problemă.'], 403);
+        }
+
+        $validated = $request->validate([
+            'source_code' => ['required', 'string', 'max:65535'],
+            'coding_language' => ['required', 'string', 'in:cpp,python'],
+            'custom_input' => ['nullable', 'string', 'max:16384'],
+        ]);
+
+        if (array_key_exists('custom_input', $validated) && $validated['custom_input'] !== null) {
+            $result = $runner->runCustomInput(
+                sourceCode: $validated['source_code'],
+                language: $validated['coding_language'],
+                customInput: $validated['custom_input'],
+                timeLimitMs: (int) ($problem->time_limit_ms ?? 1000),
+                memoryLimitMb: (int) ($problem->memory_limit_mb ?? 64),
+            );
+
+            return response()->json([
+                'mode' => 'custom',
+                'custom_result' => $result,
+            ]);
+        }
+
+        if ($problem->publicTestCases->isEmpty()) {
+            return response()->json([
+                'message' => 'Problema nu are teste publice configurate. Poți folosi un input custom.',
+            ], 422);
+        }
+
+        $evaluation = $runner->evaluate(
+            sourceCode: $validated['source_code'],
+            language: $validated['coding_language'],
+            testCases: $problem->publicTestCases,
+            timeLimitMs: (int) ($problem->time_limit_ms ?? 1000),
+            memoryLimitMb: (int) ($problem->memory_limit_mb ?? 64),
+        );
+
+        return response()->json([
+            'mode' => 'public_tests',
+            'evaluation' => $evaluation,
+        ]);
+    }
+
     public function store(
         Request $request,
         string $problemId,
@@ -64,7 +124,7 @@ class SubmissionController extends Controller
 
         $validated = $request->validate([
             'source_code' => ['required', 'string', 'max:65535'],
-            'coding_language' => ['required', 'string', 'in:cpp'],
+            'coding_language' => ['required', 'string', 'in:cpp,python'],
             'telemetry' => ['nullable', 'array'],
         ]);
 
@@ -109,6 +169,11 @@ class SubmissionController extends Controller
                 ->update(['submission_id' => $submission->id]);
         }
 
+        $gamification = null;
+        if ($submission->status === 'accepted') {
+            $gamification = $this->applyGamification($profile, $problem, $submission);
+        }
+
         $analysisStatus = null;
         if ($this->shouldDispatchSessionAnalysis($submission, $telemetry)) {
             AiSessionAnalysis::query()->updateOrCreate(
@@ -126,7 +191,59 @@ class SubmissionController extends Controller
             'submission' => $submission,
             'evaluation' => $evaluation,
             'analysis_status' => $analysisStatus,
+            'gamification' => $gamification,
         ], 201);
+    }
+
+    /**
+     * @return array{xp_awarded: int, total_xp: int, current_streak: int}
+     */
+    private function applyGamification(Profile $profile, Problem $problem, Submission $currentSubmission): array
+    {
+        $alreadySolved = Submission::query()
+            ->where('problem_id', $problem->id)
+            ->where('student_id', $profile->id)
+            ->where('status', 'accepted')
+            ->where('id', '!=', $currentSubmission->id)
+            ->exists();
+
+        $xpAwarded = 0;
+        if (! $alreadySolved) {
+            $xpAwarded = match ($problem->difficulty) {
+                'hard' => 150,
+                'medium' => 100,
+                default => 50,
+            };
+            $profile->xp_points = (int) ($profile->xp_points ?? 0) + $xpAwarded;
+        }
+
+        $today = now()->toDateString();
+        $yesterday = now()->subDay()->toDateString();
+        $hasLastActiveColumn = array_key_exists('last_active_date', $profile->getAttributes());
+        $lastActive = $hasLastActiveColumn && $profile->last_active_date
+            ? (string) $profile->last_active_date
+            : null;
+
+        $streakUpdated = false;
+        if ($hasLastActiveColumn && $lastActive !== $today) {
+            if ($lastActive === $yesterday) {
+                $profile->current_streak = (int) ($profile->current_streak ?? 0) + 1;
+            } else {
+                $profile->current_streak = 1;
+            }
+            $profile->last_active_date = $today;
+            $streakUpdated = true;
+        }
+
+        if ($xpAwarded > 0 || $streakUpdated) {
+            $profile->save();
+        }
+
+        return [
+            'xp_awarded' => $xpAwarded,
+            'total_xp' => (int) ($profile->xp_points ?? 0),
+            'current_streak' => (int) ($profile->current_streak ?? 0),
+        ];
     }
 
     /**
@@ -219,6 +336,14 @@ class SubmissionController extends Controller
 
     private function canAccessProblem(Profile $profile, Problem $problem): bool
     {
+        if ((bool) $problem->is_public) {
+            return true;
+        }
+
+        if (! $problem->classroom) {
+            return false;
+        }
+
         if ($profile->role === 'teacher') {
             return $problem->classroom->teacher_id === $profile->id;
         }

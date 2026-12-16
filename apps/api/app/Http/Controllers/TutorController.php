@@ -180,6 +180,10 @@ class TutorController extends Controller
 
     private function canAccessProblem(Profile $profile, Problem $problem): bool
     {
+        if ((bool) $problem->is_public) {
+            return true;
+        }
+
         if (! $problem->classroom) {
             return false;
         }

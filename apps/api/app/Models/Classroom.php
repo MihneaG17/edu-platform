@@ -41,4 +41,14 @@ class Classroom extends Model
     {
         return $this->hasMany(Problem::class, 'classroom_id');
     }
+
+    public function materials(): HasMany
+    {
+        return $this->hasMany(ClassroomMaterial::class, 'classroom_id')->orderByDesc('created_at');
+    }
+
+    public function assignments(): HasMany
+    {
+        return $this->hasMany(Assignment::class, 'classroom_id')->orderByDesc('created_at');
+    }
 }

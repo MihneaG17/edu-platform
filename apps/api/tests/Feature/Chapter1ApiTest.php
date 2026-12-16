@@ -1,0 +1,478 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Classroom;
+use App\Models\CurriculumChapter;
+use App\Models\CurriculumGrade;
+use App\Models\CurriculumLesson;
+use App\Models\Problem;
+use App\Models\Profile;
+use App\Services\CodeRunnerService;
+use Firebase\JWT\JWT;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Mockery;
+use Tests\TestCase;
+
+class Chapter1ApiTest extends TestCase
+{
+    private const JWT_SECRET = 'test-supabase-jwt-secret-with-at-least-32-chars';
+
+    private string $teacherId;
+    private string $studentId;
+    private Classroom $classroom;
+    private Problem $publicProblem;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config()->set('supabase.jwt_secret', self::JWT_SECRET);
+
+        $this->createTestSchema();
+        $this->seedFixtures();
+    }
+
+    public function test_student_can_browse_public_catalog_and_run_python_quick_test(): void
+    {
+        $studentToken = $this->makeJwt($this->studentId);
+
+        $this->withToken($studentToken)
+            ->getJson('/api/catalog')
+            ->assertOk()
+            ->assertJsonPath('grades.0.slug', 'clasa-9')
+            ->assertJsonPath('grades.0.problems_count', 1);
+
+        $this->withToken($studentToken)
+            ->getJson('/api/catalog/lessons/variabile-io')
+            ->assertOk()
+            ->assertJsonPath('lesson.slug', 'variabile-io')
+            ->assertJsonCount(1, 'problems');
+
+        // Student sees only public test cases on public problem
+        $this->withToken($studentToken)
+            ->getJson("/api/problems/{$this->publicProblem->id}")
+            ->assertOk()
+            ->assertJsonCount(1, 'problem.test_cases')
+            ->assertJsonPath('problem.is_public', true);
+
+        // Mock Python quick run on custom input (no submission persisted)
+        $runnerMock = Mockery::mock(CodeRunnerService::class);
+        $runnerMock->shouldReceive('runCustomInput')->once()->andReturn([
+            'status' => 'ok',
+            'execution_time_ms' => 18,
+            'compiler_output' => null,
+            'stdout' => '5',
+            'stderr' => '',
+        ]);
+        $this->app->instance(CodeRunnerService::class, $runnerMock);
+
+        $this->withToken($studentToken)
+            ->postJson("/api/problems/{$this->publicProblem->id}/run", [
+                'source_code' => 'print(sum(map(int, input().split())))',
+                'coding_language' => 'python',
+                'custom_input' => '2 3',
+            ])
+            ->assertOk()
+            ->assertJsonPath('mode', 'custom')
+            ->assertJsonPath('custom_result.stdout', '5');
+
+        $this->assertDatabaseCount('submissions', 0);
+    }
+
+    public function test_first_accepted_submission_awards_xp_and_updates_streak_once(): void
+    {
+        Queue::fake();
+
+        $runnerMock = Mockery::mock(CodeRunnerService::class);
+        $runnerMock->shouldReceive('evaluate')->twice()->andReturn([
+            'status' => 'accepted',
+            'score' => 100,
+            'max_score' => 100,
+            'execution_time_ms' => 14,
+            'memory_used_kb' => null,
+            'compiler_output' => null,
+            'results' => [],
+        ]);
+        $this->app->instance(CodeRunnerService::class, $runnerMock);
+
+        $studentToken = $this->makeJwt($this->studentId);
+
+        // First accepted on medium problem -> +100 XP, streak = 1
+        $this->withToken($studentToken)
+            ->postJson("/api/problems/{$this->publicProblem->id}/submissions", [
+                'source_code' => 'print(5)',
+                'coding_language' => 'python',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('gamification.xp_awarded', 100)
+            ->assertJsonPath('gamification.total_xp', 100)
+            ->assertJsonPath('gamification.current_streak', 1);
+
+        // Second accepted on same problem -> +0 XP
+        $this->withToken($studentToken)
+            ->postJson("/api/problems/{$this->publicProblem->id}/submissions", [
+                'source_code' => 'print(5)',
+                'coding_language' => 'python',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('gamification.xp_awarded', 0)
+            ->assertJsonPath('gamification.total_xp', 100);
+
+        $profile = Profile::query()->find($this->studentId);
+        $this->assertSame(100, (int) $profile?->xp_points);
+        $this->assertSame(1, (int) $profile?->current_streak);
+    }
+
+    public function test_teacher_crud_for_problems_assignments_and_materials(): void
+    {
+        $teacherToken = $this->makeJwt($this->teacherId);
+        $studentToken = $this->makeJwt($this->studentId);
+
+        // Create custom problem with 3 dynamic test cases
+        $created = $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/problems", [
+                'name' => 'Produsul cifrelor',
+                'description' => 'Calculează produsul cifrelor lui n.',
+                'difficulty' => 'easy',
+                'test_cases' => [
+                    ['input_data' => '23', 'expected_output' => '6', 'is_hidden' => false, 'points_weight' => 30],
+                    ['input_data' => '15', 'expected_output' => '5', 'is_hidden' => true, 'points_weight' => 35],
+                    ['input_data' => '99', 'expected_output' => '81', 'is_hidden' => true, 'points_weight' => 35],
+                ],
+            ])
+            ->assertCreated();
+
+        $customProblemId = (string) $created->json('problem.id');
+
+        // Update problem
+        $this->withToken($teacherToken)
+            ->putJson("/api/problems/{$customProblemId}", [
+                'name' => 'Produsul cifrelor (actualizat)',
+                'description' => 'Descriere actualizată.',
+                'difficulty' => 'medium',
+                'test_cases' => [
+                    ['input_data' => '23', 'expected_output' => '6', 'is_hidden' => false, 'points_weight' => 50],
+                    ['input_data' => '99', 'expected_output' => '81', 'is_hidden' => true, 'points_weight' => 50],
+                ],
+            ])
+            ->assertOk()
+            ->assertJsonPath('problem.name', 'Produsul cifrelor (actualizat)')
+            ->assertJsonCount(2, 'problem.test_cases');
+
+        // Create assignment mixing public catalog problem + custom classroom problem
+        $assignmentRes = $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/assignments", [
+                'title' => 'Tema Săptămâna 1',
+                'description' => 'Rezolvați ambele probleme.',
+                'due_date' => now()->addDays(7)->toIso8601String(),
+                'problem_ids' => [$this->publicProblem->id, $customProblemId],
+            ])
+            ->assertCreated();
+
+        $assignmentId = (string) $assignmentRes->json('assignment.id');
+
+        // Student lists assignments and sees 2 problems
+        $this->withToken($studentToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/assignments")
+            ->assertOk()
+            ->assertJsonPath('assignments.0.total_problems', 2);
+
+        // Teacher uploads study material -> chunked automatically
+        $matRes = $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/materials", [
+                'title' => 'Curs C++ Vectori',
+                'content_text' => str_repeat('Explicație vectori și indici. ', 40),
+            ])
+            ->assertCreated();
+
+        $materialId = (string) $matRes->json('material.id');
+        $this->assertGreaterThanOrEqual(2, (int) $matRes->json('indexing.chunks_created'));
+
+        // Student can view materials but cannot delete
+        $this->withToken($studentToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/materials")
+            ->assertOk()
+            ->assertJsonCount(1, 'materials');
+
+        $this->withToken($studentToken)
+            ->deleteJson("/api/classrooms/{$this->classroom->id}/materials/{$materialId}")
+            ->assertForbidden();
+
+        // Teacher deletes material, assignment, and custom problem
+        $this->withToken($teacherToken)
+            ->deleteJson("/api/classrooms/{$this->classroom->id}/materials/{$materialId}")
+            ->assertOk();
+
+        $this->withToken($teacherToken)
+            ->deleteJson("/api/assignments/{$assignmentId}")
+            ->assertOk();
+
+        $this->withToken($teacherToken)
+            ->deleteJson("/api/problems/{$customProblemId}")
+            ->assertOk();
+    }
+
+    private function makeJwt(string $userId): string
+    {
+        return JWT::encode([
+            'sub' => $userId,
+            'role' => 'authenticated',
+            'exp' => time() + 3600,
+        ], self::JWT_SECRET, 'HS256');
+    }
+
+    private function createTestSchema(): void
+    {
+        foreach ([
+            'assignment_problems',
+            'assignments',
+            'classroom_material_chunks',
+            'classroom_materials',
+            'ai_session_analyses',
+            'tutor_messages',
+            'tutor_sessions',
+            'submissions',
+            'test_cases',
+            'problems',
+            'curriculum_lessons',
+            'curriculum_chapters',
+            'curriculum_grades',
+            'classroom_students',
+            'classrooms',
+            'profiles',
+        ] as $tbl) {
+            Schema::dropIfExists($tbl);
+        }
+
+        Schema::create('profiles', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->string('first_name')->nullable();
+            $table->string('last_name')->nullable();
+            $table->string('email')->nullable();
+            $table->string('role');
+            $table->integer('xp_points')->default(0);
+            $table->integer('current_streak')->default(0);
+            $table->date('last_active_date')->nullable();
+            $table->string('preferred_language')->default('cpp');
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('classrooms', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('teacher_id');
+            $table->string('name');
+            $table->string('invite_code')->unique();
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('classroom_students', function (Blueprint $table): void {
+            $table->uuid('classroom_id');
+            $table->uuid('student_id');
+            $table->timestamp('joined_at')->nullable();
+            $table->primary(['classroom_id', 'student_id']);
+        });
+
+        Schema::create('curriculum_grades', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->string('slug')->unique();
+            $table->string('title');
+            $table->integer('order_index')->default(0);
+        });
+
+        Schema::create('curriculum_chapters', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('grade_id');
+            $table->string('slug')->unique();
+            $table->string('title');
+            $table->text('description')->nullable();
+            $table->integer('order_index')->default(0);
+        });
+
+        Schema::create('curriculum_lessons', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('chapter_id');
+            $table->string('slug')->unique();
+            $table->string('title');
+            $table->text('content_markdown');
+            $table->text('concept_tags')->nullable();
+            $table->integer('order_index')->default(0);
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('problems', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('classroom_id')->nullable();
+            $table->uuid('lesson_id')->nullable();
+            $table->boolean('is_public')->default(false);
+            $table->string('name');
+            $table->text('description');
+            $table->string('difficulty');
+            $table->integer('time_limit_ms')->default(1000);
+            $table->integer('memory_limit_mb')->default(64);
+            $table->text('concept_tags')->nullable();
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('test_cases', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('problem_id');
+            $table->text('input_data');
+            $table->text('expected_output');
+            $table->boolean('is_hidden')->default(true);
+            $table->integer('points_weight')->default(10);
+        });
+
+        Schema::create('submissions', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('problem_id');
+            $table->uuid('student_id');
+            $table->text('source_code');
+            $table->string('coding_language');
+            $table->string('status');
+            $table->integer('score')->default(0);
+            $table->integer('execution_time_ms')->nullable();
+            $table->integer('memory_used_kb')->nullable();
+            $table->json('telemetry')->nullable();
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('tutor_sessions', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('problem_id');
+            $table->uuid('student_id');
+            $table->uuid('submission_id')->nullable();
+            $table->integer('hints_given_count')->default(0);
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('tutor_messages', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('session_id');
+            $table->string('sender');
+            $table->text('content');
+            $table->integer('hint_level')->nullable();
+            $table->text('code_snapshot')->nullable();
+            $table->text('error_context')->nullable();
+            $table->boolean('helpful')->nullable();
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('ai_session_analyses', function (Blueprint $table): void {
+            $table->uuid('submission_id')->primary();
+            $table->string('status')->default('completed');
+            $table->text('teacher_summary')->nullable();
+            $table->text('weaknesses')->nullable();
+            $table->string('independence_level')->nullable();
+            $table->boolean('self_correction_observed')->default(false);
+            $table->string('error_pattern')->nullable();
+            $table->text('recommended_focus')->nullable();
+            $table->timestamp('created_at')->nullable();
+            $table->timestamp('updated_at')->nullable();
+        });
+
+        Schema::create('classroom_materials', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('classroom_id');
+            $table->string('title');
+            $table->text('content_text');
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('classroom_material_chunks', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('material_id');
+            $table->integer('chunk_index');
+            $table->text('chunk_text');
+        });
+
+        Schema::create('assignments', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('classroom_id');
+            $table->string('title');
+            $table->text('description')->nullable();
+            $table->timestamp('due_date')->nullable();
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('assignment_problems', function (Blueprint $table): void {
+            $table->uuid('assignment_id');
+            $table->uuid('problem_id');
+            $table->integer('order_index')->default(0);
+            $table->primary(['assignment_id', 'problem_id']);
+        });
+    }
+
+    private function seedFixtures(): void
+    {
+        $this->teacherId = (string) Str::uuid();
+        $this->studentId = (string) Str::uuid();
+
+        DB::table('profiles')->insert([
+            [
+                'id' => $this->teacherId,
+                'first_name' => 'Prof',
+                'last_name' => 'Test',
+                'email' => 'prof@test.ro',
+                'role' => 'teacher',
+                'created_at' => now(),
+            ],
+            [
+                'id' => $this->studentId,
+                'first_name' => 'Elev',
+                'last_name' => 'Test',
+                'email' => 'elev@test.ro',
+                'role' => 'student',
+                'created_at' => now(),
+            ],
+        ]);
+
+        $this->classroom = Classroom::query()->create([
+            'teacher_id' => $this->teacherId,
+            'name' => 'Clasa X-A',
+            'invite_code' => 'CH1100',
+        ]);
+        $this->classroom->students()->attach($this->studentId);
+
+        $grade = CurriculumGrade::query()->create([
+            'slug' => 'clasa-9',
+            'title' => 'Clasa a IX-a',
+            'order_index' => 1,
+        ]);
+
+        $chapter = CurriculumChapter::query()->create([
+            'grade_id' => $grade->id,
+            'slug' => 'baze',
+            'title' => 'Elemente de bază',
+            'order_index' => 1,
+        ]);
+
+        $lesson = CurriculumLesson::query()->create([
+            'chapter_id' => $chapter->id,
+            'slug' => 'variabile-io',
+            'title' => 'Variabile și I/O',
+            'content_markdown' => '# Lecție test',
+            'concept_tags' => ['io'],
+            'order_index' => 1,
+        ]);
+
+        $this->publicProblem = Problem::query()->create([
+            'classroom_id' => null,
+            'lesson_id' => $lesson->id,
+            'is_public' => true,
+            'name' => 'Suma publică',
+            'description' => 'Afișează suma a + b.',
+            'difficulty' => 'medium',
+            'concept_tags' => ['io'],
+        ]);
+
+        $this->publicProblem->testCases()->createMany([
+            ['input_data' => '2 3', 'expected_output' => '5', 'is_hidden' => false, 'points_weight' => 50],
+            ['input_data' => '10 20', 'expected_output' => '30', 'is_hidden' => true, 'points_weight' => 50],
+        ]);
+    }
+}

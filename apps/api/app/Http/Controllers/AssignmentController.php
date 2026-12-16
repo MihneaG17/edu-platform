@@ -59,11 +59,24 @@ class AssignmentController extends Controller
 
         $solvedByCurrentUser = [];
         $solvedByStudentMap = [];
-        $allClassroomStudentIds = [];
+        $allClassroomStudents = [];
 
         if ($profile->role === 'teacher') {
-            $allClassroomStudentIds = $classroom->students()->pluck('profiles.id')->all();
+            $enrolled = $classroom->students()
+                ->orderBy('profiles.first_name')
+                ->orderBy('profiles.last_name')
+                ->get(['profiles.id', 'profiles.first_name', 'profiles.last_name', 'profiles.email']);
 
+            foreach ($enrolled as $stu) {
+                $allClassroomStudents[$stu->id] = [
+                    'id' => $stu->id,
+                    'first_name' => $stu->first_name,
+                    'last_name' => $stu->last_name,
+                    'email' => $stu->email,
+                ];
+            }
+
+            $allClassroomStudentIds = array_keys($allClassroomStudents);
             if (count($allClassroomStudentIds) > 0 && count($problemIds) > 0) {
                 $rows = Submission::query()
                     ->whereIn('problem_id', $problemIds)
@@ -112,38 +125,63 @@ class AssignmentController extends Controller
             }
 
             $assignedStudentsList = [];
-            $targetStudentIds = $allClassroomStudentIds;
+            $targetStudents = $allClassroomStudents;
             if (! $assignToAll) {
-                $targetStudentIds = [];
+                $targetStudents = [];
                 foreach ($assignment->assignedStudents as $stu) {
-                    $targetStudentIds[] = $stu->id;
-                    $assignedStudentsList[] = [
+                    $entry = [
                         'id' => $stu->id,
                         'first_name' => $stu->first_name,
                         'last_name' => $stu->last_name,
                         'email' => $stu->email,
                     ];
+                    $targetStudents[$stu->id] = $entry;
+                    $assignedStudentsList[] = $entry;
                 }
             }
 
             $completedStudentsCount = 0;
-            if ($profile->role === 'teacher' && $totalProblems > 0) {
-                foreach ($targetStudentIds as $sid) {
-                    $solvedMap = $solvedByStudentMap[$sid] ?? null;
-                    if ($solvedMap === null) {
-                        continue;
-                    }
-                    $solvedAll = true;
+            $studentsProgress = [];
+            if ($profile->role === 'teacher') {
+                foreach ($targetStudents as $sid => $stuInfo) {
+                    $solvedMap = $solvedByStudentMap[$sid] ?? [];
+                    $solvedProblemIds = [];
                     foreach ($assignment->problems as $p) {
-                        if (! isset($solvedMap[$p->id])) {
-                            $solvedAll = false;
-                            break;
+                        if (isset($solvedMap[$p->id])) {
+                            $solvedProblemIds[] = $p->id;
                         }
                     }
-                    if ($solvedAll) {
+
+                    $solvedForStudent = count($solvedProblemIds);
+                    $completed = $totalProblems > 0 && $solvedForStudent >= $totalProblems;
+                    if ($completed) {
                         $completedStudentsCount++;
                     }
+
+                    $studentsProgress[] = [
+                        'id' => $stuInfo['id'],
+                        'first_name' => $stuInfo['first_name'],
+                        'last_name' => $stuInfo['last_name'],
+                        'email' => $stuInfo['email'],
+                        'solved_count' => $solvedForStudent,
+                        'total_problems' => $totalProblems,
+                        'completed' => $completed,
+                        'solved_problem_ids' => $solvedProblemIds,
+                    ];
                 }
+
+                usort($studentsProgress, function (array $a, array $b): int {
+                    if ($a['completed'] !== $b['completed']) {
+                        return $a['completed'] ? -1 : 1;
+                    }
+                    if ($a['solved_count'] !== $b['solved_count']) {
+                        return $b['solved_count'] <=> $a['solved_count'];
+                    }
+                    $nameA = trim(($a['first_name'] ?? '') . ' ' . ($a['last_name'] ?? ''));
+                    $nameB = trim(($b['first_name'] ?? '') . ' ' . ($b['last_name'] ?? ''));
+
+                    return strcmp($nameA, $nameB);
+                });
             }
 
             $formatted[] = [
@@ -156,11 +194,12 @@ class AssignmentController extends Controller
                 'created_at' => $assignment->created_at?->toIso8601String(),
                 'assign_to_all' => $assignToAll,
                 'assigned_students' => $assignedStudentsList,
+                'students_progress' => $studentsProgress,
                 'problems' => $problemsList,
                 'total_problems' => $totalProblems,
                 'viewer_solved_count' => $viewerSolvedCount,
                 'completed_students_count' => $completedStudentsCount,
-                'students_count' => count($targetStudentIds),
+                'students_count' => count($targetStudents),
             ];
         }
 

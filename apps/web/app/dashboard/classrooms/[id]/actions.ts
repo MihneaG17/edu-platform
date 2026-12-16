@@ -35,6 +35,16 @@ export type AssignmentRecord = {
     last_name: string | null
     email: string | null
   }>
+  students_progress?: Array<{
+    id: string
+    first_name: string | null
+    last_name: string | null
+    email: string | null
+    solved_count: number
+    total_problems: number
+    completed: boolean
+    solved_problem_ids: string[]
+  }>
   problems: Array<{
     id: string
     name: string

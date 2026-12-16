@@ -223,7 +223,7 @@ TXT;
                     ],
                     'generationConfig' => [
                         'temperature' => 0.2,
-                        'maxOutputTokens' => 700,
+                        'maxOutputTokens' => 2048,
                         'responseMimeType' => 'application/json',
                     ],
                 ]);
@@ -240,12 +240,24 @@ TXT;
             throw new RuntimeException("Gemini API a returnat status HTTP {$response->status()}.");
         }
 
-        $text = data_get($response->json(), 'candidates.0.content.parts.0.text');
-        if (! is_string($text) || trim($text) === '') {
+        $parts = data_get($response->json(), 'candidates.0.content.parts');
+        $chunks = [];
+        if (is_array($parts)) {
+            foreach ($parts as $part) {
+                if (! is_array($part) || ($part['thought'] ?? false) === true) {
+                    continue;
+                }
+                if (is_string($part['text'] ?? null) && $part['text'] !== '') {
+                    $chunks[] = $part['text'];
+                }
+            }
+        }
+        $text = trim(implode('', $chunks));
+        if ($text === '') {
             throw new RuntimeException('Gemini API nu a returnat un conținut JSON valid.');
         }
 
-        return trim($text);
+        return $text;
     }
 
     private function callOpenAi(string $systemPrompt, string $userPrompt): string

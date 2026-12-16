@@ -53,6 +53,7 @@ export default function ClassroomWorkspace({
 
   // Assignment form state
   const [showCreateAssignment, setShowCreateAssignment] = useState(false)
+  const [expandedAssignmentIds, setExpandedAssignmentIds] = useState<string[]>([])
   const [assignTitle, setAssignTitle] = useState('')
   const [assignDesc, setAssignDesc] = useState('')
   const [assignDue, setAssignDue] = useState('')
@@ -127,6 +128,14 @@ export default function ClassroomWorkspace({
     const email = (s.email ?? '').toLowerCase()
     return fullName.includes(q) || email.includes(q)
   })
+
+  function toggleAssignmentProgress(assignmentId: string) {
+    setExpandedAssignmentIds((prev) =>
+      prev.includes(assignmentId)
+        ? prev.filter((id) => id !== assignmentId)
+        : [...prev, assignmentId]
+    )
+  }
 
   function showSuccessToast(msg: string) {
     setError(null)
@@ -681,9 +690,22 @@ export default function ClassroomWorkspace({
                       <div className="flex items-center gap-3 text-xs">
                         {isTeacher ? (
                           <>
-                            <span className="rounded-lg bg-zinc-100 px-2.5 py-1 font-semibold text-zinc-700">
-                              {a.completed_students_count}/{a.students_count} elevi au finalizat
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleAssignmentProgress(a.id)}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-semibold transition-colors ${
+                                expandedAssignmentIds.includes(a.id)
+                                  ? 'border-zinc-900 bg-zinc-900 text-white'
+                                  : 'border-zinc-200 bg-zinc-100 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-200/70'
+                              }`}
+                            >
+                              <span>
+                                {a.completed_students_count}/{a.students_count} elevi au finalizat
+                              </span>
+                              <span className="text-[10px]">
+                                {expandedAssignmentIds.includes(a.id) ? '▲' : '▼'}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -723,6 +745,94 @@ export default function ClassroomWorkspace({
                         </Link>
                       ))}
                     </div>
+
+                    {/* Progres individual per elev (Profesor) */}
+                    {isTeacher && expandedAssignmentIds.includes(a.id) && (
+                      <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
+                        <div className="mb-2.5 flex items-center justify-between">
+                          <p className="text-xs font-semibold text-zinc-900">
+                            Status individual elevi ({a.students_progress?.length ?? 0})
+                          </p>
+                          <span className="text-[11px] text-zinc-500">
+                            {a.completed_students_count} finalizate •{' '}
+                            {Math.max(0, a.students_count - a.completed_students_count)} în așteptare
+                          </span>
+                        </div>
+
+                        {!a.students_progress || a.students_progress.length === 0 ? (
+                          <p className="text-xs text-zinc-400">
+                            Nu există elevi asignați pentru această temă.
+                          </p>
+                        ) : (
+                          <ul className="divide-y divide-zinc-200/70 rounded-lg border border-zinc-200 bg-white">
+                            {a.students_progress.map((st) => (
+                              <li
+                                key={st.id}
+                                className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <span
+                                    className={`h-2 w-2 shrink-0 rounded-full ${
+                                      st.completed
+                                        ? 'bg-emerald-500'
+                                        : st.solved_count > 0
+                                          ? 'bg-amber-500'
+                                          : 'bg-zinc-300'
+                                    }`}
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="truncate font-semibold text-zinc-900">
+                                      {formatStudentLabel(st)}
+                                    </p>
+                                    {st.email && (
+                                      <p className="truncate text-[11px] text-zinc-400">
+                                        {st.email}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {a.problems.map((p) => {
+                                    const solved = st.solved_problem_ids.includes(p.id)
+                                    return (
+                                      <span
+                                        key={p.id}
+                                        title={`${p.name}: ${solved ? 'Rezolvată' : 'Nerezolvată'}`}
+                                        className={`max-w-[140px] truncate rounded-md border px-2 py-0.5 text-[10px] font-medium ${
+                                          solved
+                                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                            : 'border-zinc-200 bg-zinc-50 text-zinc-400'
+                                        }`}
+                                      >
+                                        {solved ? '✓ ' : '○ '}
+                                        {p.name}
+                                      </span>
+                                    )
+                                  })}
+
+                                  <span
+                                    className={`ml-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                      st.completed
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : st.solved_count > 0
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-zinc-100 text-zinc-600'
+                                    }`}
+                                  >
+                                    {st.completed
+                                      ? `Finalizată (${st.solved_count}/${st.total_problems})`
+                                      : st.solved_count > 0
+                                        ? `În lucru (${st.solved_count}/${st.total_problems})`
+                                        : `Neîncepută (0/${st.total_problems})`}
+                                  </span>
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

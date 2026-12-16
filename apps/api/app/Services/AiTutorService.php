@@ -209,7 +209,7 @@ TXT;
                     'contents' => $contents,
                     'generationConfig' => [
                         'temperature' => 0.4,
-                        'maxOutputTokens' => 700,
+                        'maxOutputTokens' => 2048,
                     ],
                 ]);
         } catch (ConnectionException $e) {
@@ -239,15 +239,52 @@ TXT;
             );
         }
 
-        $text = data_get($response->json(), 'candidates.0.content.parts.0.text');
-        if (!is_string($text) || trim($text) === '') {
+        $finishReason = (string) data_get($response->json(), 'candidates.0.finishReason', '');
+        if ($finishReason !== '' && $finishReason !== 'STOP') {
+            Log::warning('Gemini tutor non-STOP finishReason', [
+                'finish_reason' => $finishReason,
+                'usage' => data_get($response->json(), 'usageMetadata'),
+            ]);
+        }
+
+        $text = $this->extractGeminiText($response->json());
+        if ($text === '') {
             throw new AiTutorException(
                 'Tutorul AI nu a returnat un răspuns valid. Încearcă să reformulezi întrebarea.',
                 502
             );
         }
 
-        return trim($text);
+        return $text;
+    }
+
+    /**
+     * Extract all non-thought text parts from a Gemini generateContent response.
+     *
+     * @param  mixed  $payload
+     */
+    private function extractGeminiText(mixed $payload): string
+    {
+        $parts = data_get($payload, 'candidates.0.content.parts');
+        if (! is_array($parts)) {
+            return '';
+        }
+
+        $chunks = [];
+        foreach ($parts as $part) {
+            if (! is_array($part)) {
+                continue;
+            }
+            if (($part['thought'] ?? false) === true) {
+                continue;
+            }
+            $piece = $part['text'] ?? null;
+            if (is_string($piece) && $piece !== '') {
+                $chunks[] = $piece;
+            }
+        }
+
+        return trim(implode('', $chunks));
     }
 
     /**
@@ -294,7 +331,7 @@ TXT;
                     'model' => $model,
                     'messages' => $messages,
                     'temperature' => 0.4,
-                    'max_tokens' => 700,
+                    'max_tokens' => 1200,
                 ]);
         } catch (ConnectionException $e) {
             Log::warning('OpenAI API connection error', ['error' => $e->getMessage()]);

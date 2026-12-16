@@ -28,6 +28,13 @@ export type AssignmentRecord = {
   due_date: string | null
   is_overdue: boolean
   created_at: string | null
+  assign_to_all: boolean
+  assigned_students: Array<{
+    id: string
+    first_name: string | null
+    last_name: string | null
+    email: string | null
+  }>
   problems: Array<{
     id: string
     name: string
@@ -122,6 +129,8 @@ export async function createAssignmentAction(
     description: string
     due_date: string | null
     problem_ids: string[]
+    assign_to_all: boolean
+    student_ids: string[]
   }
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {

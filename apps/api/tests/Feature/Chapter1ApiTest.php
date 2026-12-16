@@ -217,6 +217,82 @@ class Chapter1ApiTest extends TestCase
             ->assertOk();
     }
 
+    public function test_targeted_assignment_is_visible_only_to_selected_students(): void
+    {
+        $secondStudentId = (string) Str::uuid();
+        DB::table('profiles')->insert([
+            'id' => $secondStudentId,
+            'first_name' => 'Elev',
+            'last_name' => 'Doi',
+            'email' => 'elev2@test.ro',
+            'role' => 'student',
+            'created_at' => now(),
+        ]);
+        $this->classroom->students()->attach($secondStudentId);
+
+        $teacherToken = $this->makeJwt($this->teacherId);
+        $student1Token = $this->makeJwt($this->studentId);
+        $student2Token = $this->makeJwt($secondStudentId);
+
+        // Assignment for ALL students
+        $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/assignments", [
+                'title' => 'Tema pentru toți',
+                'problem_ids' => [$this->publicProblem->id],
+                'assign_to_all' => true,
+            ])
+            ->assertCreated()
+            ->assertJsonPath('assignment.assign_to_all', true);
+
+        // Assignment targeted ONLY to student 1
+        $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/assignments", [
+                'title' => 'Tema de recuperare',
+                'problem_ids' => [$this->publicProblem->id],
+                'assign_to_all' => false,
+                'student_ids' => [$this->studentId],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('assignment.assign_to_all', false)
+            ->assertJsonCount(1, 'assignment.assigned_students');
+
+        // Validation error when assign_to_all=false and no valid students selected
+        $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/assignments", [
+                'title' => 'Tema invalidă',
+                'problem_ids' => [$this->publicProblem->id],
+                'assign_to_all' => false,
+                'student_ids' => [],
+            ])
+            ->assertStatus(422);
+
+        // Student 1 sees both assignments
+        $this->withToken($student1Token)
+            ->getJson("/api/classrooms/{$this->classroom->id}/assignments")
+            ->assertOk()
+            ->assertJsonCount(2, 'assignments');
+
+        // Student 2 sees ONLY the "assign_to_all" assignment
+        $this->withToken($student2Token)
+            ->getJson("/api/classrooms/{$this->classroom->id}/assignments")
+            ->assertOk()
+            ->assertJsonCount(1, 'assignments')
+            ->assertJsonPath('assignments.0.title', 'Tema pentru toți');
+
+        // Teacher sees both with accurate target student counts (2 vs 1)
+        $teacherList = $this->withToken($teacherToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/assignments")
+            ->assertOk()
+            ->json('assignments');
+
+        $countsByTitle = [];
+        foreach ($teacherList as $item) {
+            $countsByTitle[$item['title']] = $item['students_count'];
+        }
+        $this->assertSame(2, $countsByTitle['Tema pentru toți']);
+        $this->assertSame(1, $countsByTitle['Tema de recuperare']);
+    }
+
     private function makeJwt(string $userId): string
     {
         return JWT::encode([
@@ -229,6 +305,7 @@ class Chapter1ApiTest extends TestCase
     private function createTestSchema(): void
     {
         foreach ([
+            'assignment_students',
             'assignment_problems',
             'assignments',
             'classroom_material_chunks',
@@ -396,7 +473,14 @@ class Chapter1ApiTest extends TestCase
             $table->string('title');
             $table->text('description')->nullable();
             $table->timestamp('due_date')->nullable();
+            $table->boolean('assign_to_all')->default(true);
             $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('assignment_students', function (Blueprint $table): void {
+            $table->uuid('assignment_id');
+            $table->uuid('student_id');
+            $table->primary(['assignment_id', 'student_id']);
         });
 
         Schema::create('assignment_problems', function (Blueprint $table): void {

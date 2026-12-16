@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { type ChangeEvent, type FormEvent, useState } from 'react'
+import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import ProblemForm, { type EditableProblem } from './ProblemForm'
 import {
@@ -55,6 +55,11 @@ export default function ClassroomWorkspace({
   const [assignTitle, setAssignTitle] = useState('')
   const [assignDesc, setAssignDesc] = useState('')
   const [assignDue, setAssignDue] = useState('')
+  const [assignToAll, setAssignToAll] = useState(true)
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([])
+  const [isStudentDropdownOpen, setIsStudentDropdownOpen] = useState(false)
+  const [studentSearch, setStudentSearch] = useState('')
+  const studentDropdownRef = useRef<HTMLDivElement | null>(null)
   const [selectedProblemIds, setSelectedProblemIds] = useState<string[]>([])
   const [isSavingAssignment, setIsSavingAssignment] = useState(false)
 
@@ -64,6 +69,54 @@ export default function ClassroomWorkspace({
   const [matTitle, setMatTitle] = useState('')
   const [matContent, setMatContent] = useState('')
   const [isSavingMaterial, setIsSavingMaterial] = useState(false)
+
+  useEffect(() => {
+    if (!isStudentDropdownOpen) return
+    function handleOutsideClick(e: MouseEvent) {
+      if (
+        studentDropdownRef.current &&
+        !studentDropdownRef.current.contains(e.target as Node)
+      ) {
+        setIsStudentDropdownOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    return () => document.removeEventListener('mousedown', handleOutsideClick)
+  }, [isStudentDropdownOpen])
+
+  function formatStudentLabel(s: StudentSummary): string {
+    const full = [s.first_name, s.last_name].filter(Boolean).join(' ').trim()
+    return full || s.email || 'Elev'
+  }
+
+  function handleToggleAssignToAll(checked: boolean) {
+    setAssignToAll(checked)
+    if (checked) {
+      setSelectedStudentIds([])
+      setIsStudentDropdownOpen(false)
+    } else {
+      setIsStudentDropdownOpen(true)
+    }
+  }
+
+  function toggleStudentId(id: string) {
+    if (assignToAll) {
+      setAssignToAll(false)
+      setSelectedStudentIds([id])
+      return
+    }
+    setSelectedStudentIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
+  }
+
+  const filteredStudents = students.filter((s) => {
+    const q = studentSearch.trim().toLowerCase()
+    if (!q) return true
+    const fullName = formatStudentLabel(s).toLowerCase()
+    const email = (s.email ?? '').toLowerCase()
+    return fullName.includes(q) || email.includes(q)
+  })
 
   function showSuccessToast(msg: string) {
     setError(null)
@@ -84,6 +137,10 @@ export default function ClassroomWorkspace({
       setError('Selectează cel puțin o problemă pentru temă (din clasă sau din catalog).')
       return
     }
+    if (!assignToAll && selectedStudentIds.length === 0) {
+      setError('Selectează cel puțin un elev din dropdown sau bifează „Toți elevii din clasă”.')
+      return
+    }
 
     setIsSavingAssignment(true)
     const res = await createAssignmentAction(classroomId, {
@@ -91,6 +148,8 @@ export default function ClassroomWorkspace({
       description: assignDesc.trim(),
       due_date: assignDue ? new Date(assignDue).toISOString() : null,
       problem_ids: selectedProblemIds,
+      assign_to_all: assignToAll,
+      student_ids: assignToAll ? [] : selectedStudentIds,
     })
     setIsSavingAssignment(false)
 
@@ -102,6 +161,10 @@ export default function ClassroomWorkspace({
     setAssignTitle('')
     setAssignDesc('')
     setAssignDue('')
+    setAssignToAll(true)
+    setSelectedStudentIds([])
+    setStudentSearch('')
+    setIsStudentDropdownOpen(false)
     setSelectedProblemIds([])
     setShowCreateAssignment(false)
     showSuccessToast('Tema a fost creată.')
@@ -311,6 +374,145 @@ export default function ClassroomWorkspace({
                   />
                 </div>
 
+                {/* Destinatari (Toți elevii sau elevi selectați explicit din dropdown) */}
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50/80 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-zinc-900">Destinatari (Elevi)</p>
+                      <p className="text-[11px] text-zinc-500">
+                        Asignează tema întregii clase sau alege explicit anumiți elevi.
+                      </p>
+                    </div>
+
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50">
+                      <input
+                        type="checkbox"
+                        checked={assignToAll}
+                        onChange={(e) => handleToggleAssignToAll(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-black"
+                      />
+                      <span>Toți elevii din clasă ({students.length})</span>
+                    </label>
+                  </div>
+
+                  <div ref={studentDropdownRef} className="relative mt-3">
+                    <button
+                      type="button"
+                      onClick={() => setIsStudentDropdownOpen((prev) => !prev)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-left text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400"
+                    >
+                      <span className="truncate">
+                        {assignToAll
+                          ? `Toți elevii din clasă (${students.length}) — click pentru a alege elevi specifici`
+                          : selectedStudentIds.length === 0
+                            ? 'Selectează elevii din listă...'
+                            : `${selectedStudentIds.length} ${
+                                selectedStudentIds.length === 1 ? 'elev selectat' : 'elevi selectați'
+                              }`}
+                      </span>
+                      <svg
+                        viewBox="0 0 20 20"
+                        fill="currentColor"
+                        className={`h-4 w-4 shrink-0 text-zinc-500 transition-transform ${
+                          isStudentDropdownOpen ? 'rotate-180' : ''
+                        }`}
+                      >
+                        <path
+                          fillRule="evenodd"
+                          d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+                          clipRule="evenodd"
+                        />
+                      </svg>
+                    </button>
+
+                    {isStudentDropdownOpen && (
+                      <div className="absolute left-0 right-0 z-20 mt-1.5 rounded-xl border border-zinc-200 bg-white p-2 shadow-lg">
+                        {students.length > 4 && (
+                          <input
+                            type="text"
+                            value={studentSearch}
+                            onChange={(e) => setStudentSearch(e.target.value)}
+                            placeholder="Caută elev după nume sau email..."
+                            className="mb-2 w-full rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs focus:border-zinc-400 focus:outline-none"
+                          />
+                        )}
+
+                        {students.length === 0 ? (
+                          <p className="px-2 py-3 text-center text-xs text-zinc-400">
+                            Nu există elevi înscriși în această clasă încă.
+                          </p>
+                        ) : filteredStudents.length === 0 ? (
+                          <p className="px-2 py-3 text-center text-xs text-zinc-400">
+                            Niciun elev nu corespunde căutării.
+                          </p>
+                        ) : (
+                          <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
+                            {filteredStudents.map((s) => {
+                              const isChecked = !assignToAll && selectedStudentIds.includes(s.id)
+                              return (
+                                <label
+                                  key={s.id}
+                                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors ${
+                                    isChecked
+                                      ? 'bg-zinc-900 text-white'
+                                      : 'text-zinc-800 hover:bg-zinc-100'
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={() => toggleStudentId(s.id)}
+                                      className="h-3.5 w-3.5 shrink-0 accent-black"
+                                    />
+                                    <span className="truncate font-medium">
+                                      {formatStudentLabel(s)}
+                                    </span>
+                                  </span>
+                                  {s.email && (
+                                    <span
+                                      className={`truncate text-[11px] ${
+                                        isChecked ? 'text-zinc-300' : 'text-zinc-400'
+                                      }`}
+                                    >
+                                      {s.email}
+                                    </span>
+                                  )}
+                                </label>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {!assignToAll && selectedStudentIds.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {selectedStudentIds.map((sid) => {
+                        const student = students.find((item) => item.id === sid)
+                        if (!student) return null
+                        return (
+                          <span
+                            key={sid}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white"
+                          >
+                            <span>{formatStudentLabel(student)}</span>
+                            <button
+                              type="button"
+                              onClick={() => toggleStudentId(sid)}
+                              className="text-zinc-300 hover:text-white"
+                              aria-label={`Elimină ${formatStudentLabel(student)}`}
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid gap-4 lg:grid-cols-2">
                   {/* Selector probleme custom ale clasei */}
                   <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3.5">
@@ -424,7 +626,33 @@ export default function ClassroomWorkspace({
                               {new Date(a.due_date).toLocaleDateString('ro-RO')}
                             </span>
                           )}
+                          {isTeacher && (
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                a.assign_to_all
+                                  ? 'bg-zinc-100 text-zinc-700'
+                                  : 'bg-indigo-100 text-indigo-800'
+                              }`}
+                              title={
+                                a.assign_to_all
+                                  ? 'Asignată tuturor elevilor din clasă'
+                                  : a.assigned_students
+                                      .map((s) => formatStudentLabel(s))
+                                      .join(', ')
+                              }
+                            >
+                              {a.assign_to_all
+                                ? 'Toți elevii'
+                                : `Elevi selectați (${a.assigned_students.length})`}
+                            </span>
+                          )}
                         </div>
+                        {isTeacher && !a.assign_to_all && a.assigned_students.length > 0 && (
+                          <p className="mt-1 text-[11px] text-indigo-700">
+                            Asignată către:{' '}
+                            {a.assigned_students.map((s) => formatStudentLabel(s)).join(', ')}
+                          </p>
+                        )}
                         {a.description && (
                           <p className="mt-1 text-xs text-zinc-600">{a.description}</p>
                         )}

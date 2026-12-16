@@ -7,7 +7,7 @@ export default function CatalogLoading() {
       </div>
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         {[0, 1, 2].map((i) => (
-          <div key={i} className="h-48 animate-pulse rounded-xl border border-zinc-200 bg-white" />
+          <div key={i} className="h-[220px] animate-pulse rounded-xl border border-zinc-200 bg-white" />
         ))}
       </div>
     </main>

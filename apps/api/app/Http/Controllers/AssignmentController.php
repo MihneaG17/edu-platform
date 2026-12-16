@@ -28,9 +28,23 @@ class AssignmentController extends Controller
             return response()->json(['message' => 'Nu ai acces la această clasă.'], 403);
         }
 
-        $assignments = Assignment::query()
-            ->with(['problems:id,classroom_id,is_public,name,difficulty,concept_tags'])
-            ->where('classroom_id', $classroom->id)
+        $assignmentsQuery = Assignment::query()
+            ->with([
+                'problems:id,classroom_id,is_public,name,difficulty,concept_tags',
+                'assignedStudents:id,first_name,last_name,email',
+            ])
+            ->where('classroom_id', $classroom->id);
+
+        if ($profile->role !== 'teacher') {
+            $assignmentsQuery->where(function ($q) use ($profile): void {
+                $q->where('assign_to_all', true)
+                    ->orWhereHas('assignedStudents', function ($sq) use ($profile): void {
+                        $sq->where('profiles.id', $profile->id);
+                    });
+            });
+        }
+
+        $assignments = $assignmentsQuery
             ->orderByRaw('due_date IS NULL, due_date ASC')
             ->orderByDesc('created_at')
             ->get();
@@ -45,16 +59,15 @@ class AssignmentController extends Controller
 
         $solvedByCurrentUser = [];
         $solvedByStudentMap = [];
-        $studentsCount = 0;
+        $allClassroomStudentIds = [];
 
         if ($profile->role === 'teacher') {
-            $studentIds = $classroom->students()->pluck('profiles.id')->all();
-            $studentsCount = count($studentIds);
+            $allClassroomStudentIds = $classroom->students()->pluck('profiles.id')->all();
 
-            if ($studentsCount > 0 && count($problemIds) > 0) {
+            if (count($allClassroomStudentIds) > 0 && count($problemIds) > 0) {
                 $rows = Submission::query()
                     ->whereIn('problem_id', $problemIds)
-                    ->whereIn('student_id', $studentIds)
+                    ->whereIn('student_id', $allClassroomStudentIds)
                     ->where('status', 'accepted')
                     ->get(['student_id', 'problem_id']);
 
@@ -79,6 +92,7 @@ class AssignmentController extends Controller
         foreach ($assignments as $assignment) {
             $totalProblems = $assignment->problems->count();
             $isOverdue = $assignment->due_date !== null && $assignment->due_date->isPast();
+            $assignToAll = (bool) ($assignment->assign_to_all ?? true);
 
             $problemsList = [];
             $viewerSolvedCount = 0;
@@ -97,9 +111,28 @@ class AssignmentController extends Controller
                 ];
             }
 
+            $assignedStudentsList = [];
+            $targetStudentIds = $allClassroomStudentIds;
+            if (! $assignToAll) {
+                $targetStudentIds = [];
+                foreach ($assignment->assignedStudents as $stu) {
+                    $targetStudentIds[] = $stu->id;
+                    $assignedStudentsList[] = [
+                        'id' => $stu->id,
+                        'first_name' => $stu->first_name,
+                        'last_name' => $stu->last_name,
+                        'email' => $stu->email,
+                    ];
+                }
+            }
+
             $completedStudentsCount = 0;
             if ($profile->role === 'teacher' && $totalProblems > 0) {
-                foreach ($solvedByStudentMap as $solvedMap) {
+                foreach ($targetStudentIds as $sid) {
+                    $solvedMap = $solvedByStudentMap[$sid] ?? null;
+                    if ($solvedMap === null) {
+                        continue;
+                    }
                     $solvedAll = true;
                     foreach ($assignment->problems as $p) {
                         if (! isset($solvedMap[$p->id])) {
@@ -121,11 +154,13 @@ class AssignmentController extends Controller
                 'due_date' => $assignment->due_date?->toIso8601String(),
                 'is_overdue' => $isOverdue,
                 'created_at' => $assignment->created_at?->toIso8601String(),
+                'assign_to_all' => $assignToAll,
+                'assigned_students' => $assignedStudentsList,
                 'problems' => $problemsList,
                 'total_problems' => $totalProblems,
                 'viewer_solved_count' => $viewerSolvedCount,
                 'completed_students_count' => $completedStudentsCount,
-                'students_count' => $studentsCount,
+                'students_count' => count($targetStudentIds),
             ];
         }
 
@@ -155,6 +190,9 @@ class AssignmentController extends Controller
             'due_date' => ['nullable', 'date'],
             'problem_ids' => ['required', 'array', 'min:1', 'max:30'],
             'problem_ids.*' => ['required', 'uuid'],
+            'assign_to_all' => ['sometimes', 'boolean'],
+            'student_ids' => ['nullable', 'array'],
+            'student_ids.*' => ['required', 'uuid'],
         ]);
 
         $validProblemIds = $this->filterAllowedProblems($classroom->id, $validated['problem_ids']);
@@ -164,7 +202,28 @@ class AssignmentController extends Controller
             ], 422);
         }
 
-        $assignment = DB::transaction(function () use ($classroom, $validated, $validProblemIds): Assignment {
+        $assignToAll = array_key_exists('assign_to_all', $validated)
+            ? (bool) $validated['assign_to_all']
+            : true;
+
+        $validStudentIds = [];
+        if (! $assignToAll) {
+            $requestedStudentIds = $validated['student_ids'] ?? [];
+            $validStudentIds = $this->filterEnrolledStudents($classroom, $requestedStudentIds);
+            if (count($validStudentIds) === 0) {
+                return response()->json([
+                    'message' => 'Selectează cel puțin un elev din clasă sau bifează „Toți elevii din clasă”.',
+                ], 422);
+            }
+        }
+
+        $assignment = DB::transaction(function () use (
+            $classroom,
+            $validated,
+            $validProblemIds,
+            $assignToAll,
+            $validStudentIds
+        ): Assignment {
             /** @var Assignment $assignment */
             $assignment = Assignment::query()->create([
                 'classroom_id' => $classroom->id,
@@ -173,6 +232,7 @@ class AssignmentController extends Controller
                     ? trim($validated['description'])
                     : null,
                 'due_date' => $validated['due_date'] ?? null,
+                'assign_to_all' => $assignToAll,
             ]);
 
             $syncData = [];
@@ -181,7 +241,14 @@ class AssignmentController extends Controller
             }
             $assignment->problems()->sync($syncData);
 
-            return $assignment->load('problems:id,name,difficulty,is_public');
+            if (! $assignToAll) {
+                $assignment->assignedStudents()->sync($validStudentIds);
+            }
+
+            return $assignment->load([
+                'problems:id,name,difficulty,is_public',
+                'assignedStudents:id,first_name,last_name,email',
+            ]);
         });
 
         return response()->json([
@@ -210,15 +277,33 @@ class AssignmentController extends Controller
             'due_date' => ['nullable', 'date'],
             'problem_ids' => ['sometimes', 'array', 'min:1', 'max:30'],
             'problem_ids.*' => ['required', 'uuid'],
+            'assign_to_all' => ['sometimes', 'boolean'],
+            'student_ids' => ['nullable', 'array'],
+            'student_ids.*' => ['required', 'uuid'],
         ]);
 
-        $updated = DB::transaction(function () use ($assignment, $validated): Assignment {
+        $assignToAll = array_key_exists('assign_to_all', $validated)
+            ? (bool) $validated['assign_to_all']
+            : (bool) ($assignment->assign_to_all ?? true);
+
+        $validStudentIds = null;
+        if (! $assignToAll && (array_key_exists('assign_to_all', $validated) || array_key_exists('student_ids', $validated))) {
+            $validStudentIds = $this->filterEnrolledStudents($assignment->classroom, $validated['student_ids'] ?? []);
+            if (count($validStudentIds) === 0) {
+                return response()->json([
+                    'message' => 'Selectează cel puțin un elev din clasă sau bifează „Toți elevii din clasă”.',
+                ], 422);
+            }
+        }
+
+        $updated = DB::transaction(function () use ($assignment, $validated, $assignToAll, $validStudentIds): Assignment {
             $assignment->fill([
                 'title' => array_key_exists('title', $validated) ? trim($validated['title']) : $assignment->title,
                 'description' => array_key_exists('description', $validated)
                     ? (trim((string) $validated['description']) !== '' ? trim((string) $validated['description']) : null)
                     : $assignment->description,
                 'due_date' => array_key_exists('due_date', $validated) ? $validated['due_date'] : $assignment->due_date,
+                'assign_to_all' => $assignToAll,
             ]);
             $assignment->save();
 
@@ -231,7 +316,16 @@ class AssignmentController extends Controller
                 $assignment->problems()->sync($syncData);
             }
 
-            return $assignment->fresh('problems:id,name,difficulty,is_public');
+            if ($assignToAll) {
+                $assignment->assignedStudents()->sync([]);
+            } elseif ($validStudentIds !== null) {
+                $assignment->assignedStudents()->sync($validStudentIds);
+            }
+
+            return $assignment->fresh([
+                'problems:id,name,difficulty,is_public',
+                'assignedStudents:id,first_name,last_name,email',
+            ]);
         });
 
         return response()->json([
@@ -280,6 +374,27 @@ class AssignmentController extends Controller
         $allowedMap = array_flip($allowed);
 
         return array_values(array_filter($unique, fn (string $id) => isset($allowedMap[$id])));
+    }
+
+    /**
+     * @param  array<int, string>  $requestedIds
+     * @return array<int, string>
+     */
+    private function filterEnrolledStudents(Classroom $classroom, array $requestedIds): array
+    {
+        $unique = array_values(array_unique($requestedIds));
+        if (count($unique) === 0) {
+            return [];
+        }
+
+        $enrolled = $classroom->students()
+            ->whereIn('profiles.id', $unique)
+            ->pluck('profiles.id')
+            ->all();
+
+        $enrolledMap = array_flip($enrolled);
+
+        return array_values(array_filter($unique, fn (string $id) => isset($enrolledMap[$id])));
     }
 
     private function canViewClassroom(Profile $profile, Classroom $classroom): bool

@@ -20,12 +20,14 @@ class Assignment extends Model
         'title',
         'description',
         'due_date',
+        'assign_to_all',
     ];
 
     protected function casts(): array
     {
         return [
             'due_date' => 'datetime',
+            'assign_to_all' => 'boolean',
         ];
     }
 
@@ -42,5 +44,15 @@ class Assignment extends Model
             'assignment_id',
             'problem_id'
         )->withPivot('order_index')->orderByPivot('order_index');
+    }
+
+    public function assignedStudents(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            Profile::class,
+            'assignment_students',
+            'assignment_id',
+            'student_id'
+        );
     }
 }

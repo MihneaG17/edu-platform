@@ -164,6 +164,19 @@ export default function ProfileMenu({ user }: { user: ProfileMenuUser }) {
               </svg>
               Dashboard
             </Link>
+
+            <Link
+              href="/catalog"
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
+            >
+              <svg className="h-4 w-4 text-zinc-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 19.5A2.5 2.5 0 016.5 17H20" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" />
+              </svg>
+              Catalog Lecții &amp; Probleme
+            </Link>
           </div>
 
           <div className="border-t border-zinc-100 p-1.5">

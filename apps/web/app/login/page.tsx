@@ -26,7 +26,7 @@ export default async function LoginPage(props: {
                     <form className="space-y-5">
                         <div>
                             <label htmlFor="email" className="block text-sm font-medium text-zinc-700">
-                                Email academic
+                                Email
                             </label>
                             <input
                                 id="email"

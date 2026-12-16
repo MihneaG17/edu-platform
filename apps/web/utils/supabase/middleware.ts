@@ -7,8 +7,10 @@ export async function updateSession(request: NextRequest) {
     .getAll()
     .some((cookie) => cookie.name.startsWith('sb-'))
 
+  const isProtected = pathname.startsWith('/dashboard') || pathname.startsWith('/catalog')
+
   if (!hasSupabaseCookie) {
-    if (pathname.startsWith('/dashboard')) {
+    if (isProtected) {
       const url = request.nextUrl.clone()
       url.pathname = '/login'
       return NextResponse.redirect(url)
@@ -45,7 +47,7 @@ export async function updateSession(request: NextRequest) {
   const { data } = await supabase.auth.getClaims()
   const isAuthenticated = Boolean(data?.claims?.sub)
 
-  if (!isAuthenticated && pathname.startsWith('/dashboard')) {
+  if (!isAuthenticated && isProtected) {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
     return NextResponse.redirect(url)

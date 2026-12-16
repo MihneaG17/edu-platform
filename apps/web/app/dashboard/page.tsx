@@ -3,7 +3,6 @@ import { redirect } from 'next/navigation'
 import { createClient, getAuthUser } from '../../utils/supabase/server'
 import { fetchLaravelApi } from '../../utils/api/server'
 import { createClassroom, joinClassroom } from './actions'
-import ProfileMenu from './ProfileMenu'
 
 type ProfileSummary = {
     first_name: string | null
@@ -65,29 +64,7 @@ export default async function DashboardPage(props: {
     const isTeacher = profile?.role === 'teacher'
 
     return (
-        <div className="min-h-screen bg-zinc-50 font-sans text-zinc-900">
-            <header className="border-b border-zinc-200 bg-white">
-                <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-                    <div className="flex items-center gap-3">
-                        <Link href="/dashboard" className="text-lg font-bold tracking-tight">
-                            EduCode AI
-                        </Link>
-                        <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-semibold text-zinc-700 ring-1 ring-zinc-200">
-                            {isTeacher ? 'Profesor' : 'Elev'}
-                        </span>
-                    </div>
-                    <ProfileMenu
-                        user={{
-                            firstName: profile?.first_name ?? null,
-                            lastName: profile?.last_name ?? null,
-                            email: user.email ?? null,
-                            role: profile?.role ?? null,
-                            xpPoints: profile?.xp_points ?? null,
-                            currentStreak: profile?.current_streak ?? null,
-                        }}
-                    />
-                </div>
-            </header>
+        <div>
             <main className="mx-auto max-w-6xl px-6 py-10">
                 <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
                     <div>

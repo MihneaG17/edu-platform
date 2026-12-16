@@ -1,8 +1,27 @@
 import Link from 'next/link'
-import { getAuthUser } from '../utils/supabase/server'
+import { createClient, getAuthUser } from '../utils/supabase/server'
+import ProfileMenu from './dashboard/ProfileMenu'
 
 export default async function Home() {
   const user = await getAuthUser()
+  let profile: {
+    first_name: string | null
+    last_name: string | null
+    email: string | null
+    role: string | null
+    xp_points: number | null
+    current_streak: number | null
+  } | null = null
+
+  if (user) {
+    const supabase = await createClient()
+    const { data } = await supabase
+      .from('profiles')
+      .select('first_name, last_name, email, role, xp_points, current_streak')
+      .eq('id', user.id)
+      .single()
+    profile = data
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-zinc-50 font-sans text-zinc-900">
@@ -11,12 +30,24 @@ export default async function Home() {
           <span className="text-lg font-bold tracking-tight">EduCode AI</span>
           <div className="flex items-center gap-3">
             {user ? (
-              <Link
-                href="/dashboard"
-                className="rounded-lg bg-black px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800"
-              >
-                Mergi la Dashboard
-              </Link>
+              <div className="flex items-center gap-3">
+                <Link
+                  href="/dashboard"
+                  className="rounded-lg bg-black px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800"
+                >
+                  Mergi la Dashboard
+                </Link>
+                <ProfileMenu
+                  user={{
+                    firstName: profile?.first_name ?? null,
+                    lastName: profile?.last_name ?? null,
+                    email: profile?.email ?? user.email ?? null,
+                    role: profile?.role ?? null,
+                    xpPoints: profile?.xp_points ?? null,
+                    currentStreak: profile?.current_streak ?? null,
+                  }}
+                />
+              </div>
             ) : (
               <>
                 <Link

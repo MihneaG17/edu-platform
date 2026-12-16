@@ -61,11 +61,42 @@ export type TutorMessageRecord = {
   created_at: string
 }
 
+export type GamificationResult = {
+  xp_awarded: number
+  total_xp: number
+  current_streak: number
+}
+
+export type CustomRunResult = {
+  status: 'ok' | 'compilation_error' | 'runtime_error' | 'time_limit_exceeded'
+  execution_time_ms: number
+  compiler_output: string | null
+  stdout: string
+  stderr: string
+}
+
+export type QuickRunResponse =
+  | {
+      ok: true
+      mode: 'public_tests'
+      evaluation: EvaluationResult
+    }
+  | {
+      ok: true
+      mode: 'custom'
+      custom_result: CustomRunResult
+    }
+  | {
+      ok: false
+      error: string
+    }
+
 export type SubmitSolutionResponse =
   | {
       ok: true
       submission: SubmissionRecord
       evaluation: EvaluationResult
+      gamification: GamificationResult | null
     }
   | {
       ok: false
@@ -123,6 +154,40 @@ function extractApiErrorMessage(error: unknown, fallback: string): string {
   return error.message || fallback
 }
 
+export async function runQuickCode(
+  problemId: string,
+  payload: {
+    source_code: string
+    coding_language: 'cpp' | 'python'
+    custom_input?: string | null
+  }
+): Promise<QuickRunResponse> {
+  if (!payload.source_code.trim()) {
+    return { ok: false, error: 'Scrie codul sursă înainte de a rula.' }
+  }
+
+  try {
+    const data = await fetchLaravelApi<
+      | { mode: 'public_tests'; evaluation: EvaluationResult }
+      | { mode: 'custom'; custom_result: CustomRunResult }
+    >(`/api/problems/${problemId}/run`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+
+    if (data.mode === 'custom') {
+      return { ok: true, mode: 'custom', custom_result: data.custom_result }
+    }
+
+    return { ok: true, mode: 'public_tests', evaluation: data.evaluation }
+  } catch (error) {
+    return {
+      ok: false,
+      error: extractApiErrorMessage(error, 'Eroare la rularea rapidă.'),
+    }
+  }
+}
+
 export async function submitSolution(
   problemId: string,
   payload: {
@@ -139,6 +204,7 @@ export async function submitSolution(
     const data = await fetchLaravelApi<{
       submission: SubmissionRecord
       evaluation: EvaluationResult
+      gamification?: GamificationResult | null
     }>(`/api/problems/${problemId}/submissions`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -148,6 +214,7 @@ export async function submitSolution(
       ok: true,
       submission: data.submission,
       evaluation: data.evaluation,
+      gamification: data.gamification ?? null,
     }
   } catch (error) {
     return {

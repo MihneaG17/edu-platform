@@ -1,56 +1,187 @@
 'use server'
 
-import { revalidatePath } from "next/cache"
-import { redirect } from "next/navigation"
-import { fetchLaravelApi } from "../../../../utils/api/server"
+import { revalidatePath } from 'next/cache'
+import { fetchLaravelApi } from '../../../../utils/api/server'
 
-export async function createProblem(classroomId: string, formData: FormData) {
-    const name = (formData.get('name') as string | null)?.trim() ?? ''
-    const description = (formData.get('description') as string | null)?.trim() ?? ''
-    const difficulty = (formData.get('difficulty') as string | null) ?? 'easy'
-    const rawTags = (formData.get('concept_tags') as string | null) ?? ''
+export type ProblemTestCaseInput = {
+  input_data: string
+  expected_output: string
+  is_hidden: boolean
+  points_weight: number
+}
 
-    const publicInput = (formData.get('public_input') as string | null) ?? ''
-    const publicOutput = (formData.get('public_output') as string | null) ?? ''
-    const hiddenInput = (formData.get('hidden_input') as string | null) ?? ''
-    const hiddenOutput = (formData.get('hidden_output') as string | null) ?? ''
+export type ProblemPayload = {
+  name: string
+  description: string
+  difficulty: 'easy' | 'medium' | 'hard'
+  time_limit_ms: number
+  memory_limit_mb: number
+  concept_tags: string[]
+  test_cases: ProblemTestCaseInput[]
+}
 
-    const conceptTags = rawTags.split(',').map((tag) => tag.trim()).filter(Boolean)
+export type AssignmentRecord = {
+  id: string
+  classroom_id: string
+  title: string
+  description: string | null
+  due_date: string | null
+  is_overdue: boolean
+  created_at: string | null
+  problems: Array<{
+    id: string
+    name: string
+    difficulty: 'easy' | 'medium' | 'hard'
+    is_public: boolean
+    concept_tags: string[]
+    solved: boolean
+  }>
+  total_problems: number
+  viewer_solved_count: number
+  completed_students_count: number
+  students_count: number
+}
 
-    const testCases = [{
-        input_data: publicInput,
-        expected_output: publicOutput,
-        is_hidden: false,
-        points_weight: 50,
-    },]
+export type ClassroomMaterialRecord = {
+  id: string
+  classroom_id: string
+  title: string
+  content_text: string
+  chunks_count?: number
+  created_at: string
+}
 
-    if (hiddenInput.trim() !== '' && hiddenOutput.trim() !== '') {
-        testCases.push({
-            input_data: hiddenInput,
-            expected_output: hiddenOutput,
-            is_hidden: true,
-            points_weight: 50,
-        })
-    }
+export type CatalogProblemOption = {
+  id: string
+  name: string
+  difficulty: 'easy' | 'medium' | 'hard'
+  lesson?: {
+    slug: string
+    title: string
+    chapter?: string | null
+    grade?: string | null
+  } | null
+}
 
+function parseApiError(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback
+  const match = error.message.match(/^Laravel API error \(\d+\):\s*(.*)$/s)
+  if (match?.[1]) {
     try {
-        await fetchLaravelApi(`/api/classrooms/${classroomId}/problems`, {
-            method: 'POST',
-            body: JSON.stringify({
-                name,
-                description,
-                difficulty,
-                concept_tags: conceptTags,
-                test_cases: testCases,
-            }),
-        })
+      const parsed = JSON.parse(match[1]) as { message?: string }
+      if (parsed.message) return parsed.message
     } catch {
-        redirect(
-            `/dashboard/classrooms/${classroomId}?error=` +
-            encodeURIComponent('Nu s-a putut crea problema. Verifică datele introduse.')
-        )
+      return error.message
+    }
+  }
+  return error.message || fallback
+}
+
+export async function saveProblemAction(
+  classroomId: string,
+  problemId: string | null,
+  payload: ProblemPayload
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    if (problemId) {
+      await fetchLaravelApi(`/api/problems/${problemId}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    } else {
+      await fetchLaravelApi(`/api/classrooms/${classroomId}/problems`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
     }
 
     revalidatePath(`/dashboard/classrooms/${classroomId}`)
-    redirect(`/dashboard/classrooms/${classroomId}?success=` + encodeURIComponent('Problema a fost adaugata!'))
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: parseApiError(error, 'Nu s-a putut salva problema.') }
+  }
+}
+
+export async function deleteProblemAction(
+  classroomId: string,
+  problemId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await fetchLaravelApi(`/api/problems/${problemId}`, { method: 'DELETE' })
+    revalidatePath(`/dashboard/classrooms/${classroomId}`)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: parseApiError(error, 'Nu s-a putut șterge problema.') }
+  }
+}
+
+export async function createAssignmentAction(
+  classroomId: string,
+  payload: {
+    title: string
+    description: string
+    due_date: string | null
+    problem_ids: string[]
+  }
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await fetchLaravelApi(`/api/classrooms/${classroomId}/assignments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    revalidatePath(`/dashboard/classrooms/${classroomId}`)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: parseApiError(error, 'Nu s-a putut crea tema.') }
+  }
+}
+
+export async function deleteAssignmentAction(
+  classroomId: string,
+  assignmentId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await fetchLaravelApi(`/api/assignments/${assignmentId}`, { method: 'DELETE' })
+    revalidatePath(`/dashboard/classrooms/${classroomId}`)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: parseApiError(error, 'Nu s-a putut șterge tema.') }
+  }
+}
+
+export async function createMaterialAction(
+  classroomId: string,
+  payload: { title: string; content_text: string }
+): Promise<
+  | { ok: true; material: ClassroomMaterialRecord; indexing: { chunks_created: number; chunks_embedded: number } }
+  | { ok: false; error: string }
+> {
+  try {
+    const data = await fetchLaravelApi<{
+      material: ClassroomMaterialRecord
+      indexing: { chunks_created: number; chunks_embedded: number }
+    }>(`/api/classrooms/${classroomId}/materials`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    revalidatePath(`/dashboard/classrooms/${classroomId}`)
+    return { ok: true, material: data.material, indexing: data.indexing }
+  } catch (error) {
+    return { ok: false, error: parseApiError(error, 'Nu s-a putut încărca materialul.') }
+  }
+}
+
+export async function deleteMaterialAction(
+  classroomId: string,
+  materialId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await fetchLaravelApi(`/api/classrooms/${classroomId}/materials/${materialId}`, {
+      method: 'DELETE',
+    })
+    revalidatePath(`/dashboard/classrooms/${classroomId}`)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: parseApiError(error, 'Nu s-a putut șterge materialul.') }
+  }
 }

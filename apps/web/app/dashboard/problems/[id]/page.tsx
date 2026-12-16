@@ -19,7 +19,8 @@ type TestCase = {
 
 type ProblemDetail = {
     id: string
-    classroom_id: string
+    classroom_id: string | null
+    is_public?: boolean
     name: string
     description: string
     difficulty: 'easy' | 'medium' | 'hard'
@@ -29,7 +30,12 @@ type ProblemDetail = {
     classroom?: {
         id: string
         name: string
-    }
+    } | null
+    lesson?: {
+        id: string
+        slug: string
+        title: string
+    } | null
     test_cases: TestCase[]
 }
 
@@ -44,6 +50,7 @@ export default async function ProblemDetailPage(props: {
 
     const problemData = await fetchLaravelApi<{
         viewer_role?: string
+        viewer_preferred_language?: 'cpp' | 'python'
         problem: ProblemDetail
         submissions?: SubmissionRecord[]
         tutor_session?: TutorSessionRecord | null
@@ -55,26 +62,41 @@ export default async function ProblemDetailPage(props: {
     }
 
     const isTeacher = problemData.viewer_role === 'teacher'
+    const defaultLanguage = problemData.viewer_preferred_language === 'python' ? 'python' : 'cpp'
     const problem = problemData.problem
     const initialSubmissions: SubmissionRecord[] = problemData.submissions ?? []
     const initialTutorSession: TutorSessionRecord | null = problemData.tutor_session ?? null
     const initialTutorMessages: TutorMessageRecord[] = problemData.tutor_messages ?? []
 
+    const backHref = problem.classroom_id
+        ? `/dashboard/classrooms/${problem.classroom_id}`
+        : problem.lesson?.slug
+            ? `/catalog/lessons/${problem.lesson.slug}`
+            : '/catalog'
+    const backLabel = problem.classroom_id
+        ? problem.classroom?.name || 'Înapoi la clasă'
+        : problem.lesson?.title || 'Înapoi la Catalog'
+
     return (
-        <div className="min-h-screen bg-zinc-50 font-sans text-zinc-900">
-            <header className="border-b border-zinc-200 bg-white">
-                <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-                    <div className="flex items-center gap-4">
+        <div>
+            <div className="border-b border-zinc-200 bg-white">
+                <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-3.5">
+                    <div className="flex flex-wrap items-center gap-3">
                         <Link
-                            href={`/dashboard/classrooms/${problem.classroom_id}`}
+                            href={backHref}
                             className="text-sm font-medium text-zinc-500 hover:text-black"
                         >
-                            ← {problem.classroom?.name || 'Înapoi la clasă'}
+                            ← {backLabel}
                         </Link>
                         <h1 className="text-lg font-bold">{problem.name}</h1>
                         <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-semibold uppercase text-zinc-700">
                             {problem.difficulty}
                         </span>
+                        {problem.is_public && (
+                            <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 ring-1 ring-blue-200">
+                                Catalog Public
+                            </span>
+                        )}
                     </div>
 
                     <div className="flex items-center gap-3 text-xs text-zinc-500">
@@ -82,7 +104,7 @@ export default async function ProblemDetailPage(props: {
                         <span>Memorie: {problem.memory_limit_mb} MB</span>
                     </div>
                 </div>
-            </header>
+            </div>
 
             <main className="mx-auto max-w-7xl space-y-6 px-6 py-8">
                 <section className="space-y-6 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
@@ -158,6 +180,7 @@ export default async function ProblemDetailPage(props: {
                     initialTutorSession={initialTutorSession}
                     initialTutorMessages={initialTutorMessages}
                     isTeacher={isTeacher}
+                    defaultLanguage={defaultLanguage}
                 />
             </main>
         </div>

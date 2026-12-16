@@ -13,22 +13,22 @@ const HINT_LEVELS: Array<{
   label: string
   shortDescription: string
 }> = [
-  {
-    level: 1,
-    label: 'Nivel 1',
-    shortDescription: 'Orientare prin întrebări (fără cod)',
-  },
-  {
-    level: 2,
-    label: 'Nivel 2',
-    shortDescription: 'Indiciu localizat + exemplu pas cu pas',
-  },
-  {
-    level: 3,
-    label: 'Nivel 3',
-    shortDescription: 'Ghidaj structurat / pseudocod abstract',
-  },
-]
+    {
+      level: 1,
+      label: 'Nivel 1',
+      shortDescription: 'Orientare prin întrebări (fără cod)',
+    },
+    {
+      level: 2,
+      label: 'Nivel 2',
+      shortDescription: 'Indiciu localizat + exemplu pas cu pas',
+    },
+    {
+      level: 3,
+      label: 'Nivel 3',
+      shortDescription: 'Ghidaj structurat / pseudocod abstract',
+    },
+  ]
 
 function renderInlineMarkdown(text: string): ReactNode[] {
   const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g)
@@ -140,7 +140,7 @@ export default function TutorChatPanel({
 }: {
   problemId: string
   code: string
-  language: 'cpp'
+  language: 'cpp' | 'python'
   lastEvaluationError: string | null
   initialSession: TutorSessionRecord | null
   initialMessages: TutorMessageRecord[]
@@ -293,11 +293,10 @@ export default function TutorChatPanel({
                   key={item.level}
                   type="button"
                   onClick={() => setHintLevel(item.level)}
-                  className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                    active
+                  className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${active
                       ? 'bg-white text-zinc-900 shadow-xs'
                       : 'text-zinc-600 hover:text-zinc-900'
-                  }`}
+                    }`}
                 >
                   {item.label}
                 </button>
@@ -328,11 +327,10 @@ export default function TutorChatPanel({
                 className={`flex flex-col ${isStudent ? 'items-end' : 'items-start'}`}
               >
                 <div
-                  className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-xs ${
-                    isStudent
+                  className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-xs ${isStudent
                       ? 'bg-zinc-900 text-white'
                       : 'border border-zinc-200 bg-zinc-50 text-zinc-800'
-                  }`}
+                    }`}
                 >
                   {!isStudent && msg.hint_level && (
                     <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -356,11 +354,10 @@ export default function TutorChatPanel({
                         aria-label="Răspuns util"
                         disabled={pendingFeedbackId === msg.id}
                         onClick={() => void handleFeedback(msg.id, true)}
-                        className={`rounded px-1.5 py-0.5 text-xs transition-colors ${
-                          msg.helpful === true
+                        className={`rounded px-1.5 py-0.5 text-xs transition-colors ${msg.helpful === true
                             ? 'bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300'
                             : 'text-zinc-500 hover:bg-zinc-200/70'
-                        }`}
+                          }`}
                       >
                         👍
                       </button>
@@ -369,11 +366,10 @@ export default function TutorChatPanel({
                         aria-label="Răspuns neutil"
                         disabled={pendingFeedbackId === msg.id}
                         onClick={() => void handleFeedback(msg.id, false)}
-                        className={`rounded px-1.5 py-0.5 text-xs transition-colors ${
-                          msg.helpful === false
+                        className={`rounded px-1.5 py-0.5 text-xs transition-colors ${msg.helpful === false
                             ? 'bg-rose-100 text-rose-800 ring-1 ring-rose-300'
                             : 'text-zinc-500 hover:bg-zinc-200/70'
-                        }`}
+                          }`}
                       >
                         👎
                       </button>
@@ -419,11 +415,10 @@ export default function TutorChatPanel({
                   : 'Nu sunt sigur de ce nu merge codul meu. Poți să mă ajuți să găsesc eroarea?'
               )
             }
-            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
-              lastEvaluationError
+            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${lastEvaluationError
                 ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-300 hover:bg-amber-200/80'
                 : 'border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100'
-            }`}
+              }`}
           >
             Explică-mi eroarea
           </button>

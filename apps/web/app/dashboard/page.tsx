@@ -18,6 +18,7 @@ type Classroom = {
     invite_code: string
     students_count?: number
     problems_count?: number
+    pending_assignments_count?: number
     teacher?: {
         first_name: string | null
         last_name: string | null
@@ -150,43 +151,71 @@ export default async function DashboardPage(props: {
                         </div>
                     ) : (
                         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                            {classrooms.map((classroom) => (
-                                <div
-                                    key={classroom.id}
-                                    className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-6 shadow-sm transition-colors hover:border-zinc-400"
-                                >
-                                    <Link href={`/dashboard/classrooms/${classroom.id}`} className="block">
-                                        <div className="flex items-start justify-between gap-2">
-                                            <h3 className="font-semibold text-zinc-900">{classroom.name}</h3>
-                                            {isTeacher && (
-                                                <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono text-xs font-semibold text-zinc-700">
-                                                    {classroom.invite_code}
-                                                </span>
-                                            )}
-                                        </div>
-                                        <div className="mt-4 flex items-center gap-4 text-xs text-zinc-500">
-                                            {isTeacher && <span>{classroom.students_count ?? 0} elevi</span>}
-                                            <span>{classroom.problems_count ?? 0} probleme</span>
-                                        </div>
-                                    </Link>
-                                    {isTeacher && (
-                                        <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs">
-                                            <Link
-                                                href={`/dashboard/classrooms/${classroom.id}`}
-                                                className="font-medium text-zinc-600 hover:text-black"
-                                            >
-                                                Deschide clasa
-                                            </Link>
-                                            <Link
-                                                href={`/dashboard/classrooms/${classroom.id}/analytics`}
-                                                className="font-semibold text-zinc-900 hover:underline"
-                                            >
-                                                Analiză AI →
-                                            </Link>
-                                        </div>
-                                    )}
-                                </div>
-                            ))}
+                            {classrooms.map((classroom) => {
+                                const pendingCount = classroom.pending_assignments_count ?? 0
+                                return (
+                                    <div
+                                        key={classroom.id}
+                                        className={`flex h-[176px] flex-col justify-between rounded-xl border bg-white p-6 shadow-sm transition-colors hover:border-zinc-400 ${
+                                            !isTeacher && pendingCount > 0
+                                                ? 'border-amber-300/90'
+                                                : 'border-zinc-200'
+                                        }`}
+                                    >
+                                        <Link
+                                            href={`/dashboard/classrooms/${classroom.id}`}
+                                            className="flex flex-1 flex-col justify-between"
+                                        >
+                                            <div className="flex items-start justify-between gap-2">
+                                                <h3 className="line-clamp-2 font-semibold leading-snug text-zinc-900">
+                                                    {classroom.name}
+                                                </h3>
+                                                {isTeacher && (
+                                                    <span className="shrink-0 rounded bg-zinc-100 px-2 py-0.5 font-mono text-xs font-semibold text-zinc-700">
+                                                        {classroom.invite_code}
+                                                    </span>
+                                                )}
+                                            </div>
+
+                                            <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-3 text-xs text-zinc-500">
+                                                <div className="flex items-center gap-3">
+                                                    {isTeacher && (
+                                                        <span>{classroom.students_count ?? 0} elevi</span>
+                                                    )}
+                                                    <span>{classroom.problems_count ?? 0} probleme</span>
+                                                </div>
+
+                                                {!isTeacher && pendingCount > 0 && (
+                                                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                                                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                                                        {pendingCount}{' '}
+                                                        {pendingCount === 1
+                                                            ? 'temă netrimisă'
+                                                            : 'teme netrimise'}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </Link>
+
+                                        {isTeacher && (
+                                            <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs">
+                                                <Link
+                                                    href={`/dashboard/classrooms/${classroom.id}`}
+                                                    className="font-medium text-zinc-600 hover:text-black"
+                                                >
+                                                    Deschide clasa
+                                                </Link>
+                                                <Link
+                                                    href={`/dashboard/classrooms/${classroom.id}/analytics`}
+                                                    className="font-semibold text-zinc-900 hover:underline"
+                                                >
+                                                    Analiză AI →
+                                                </Link>
+                                            </div>
+                                        )}
+                                    </div>
+                                )
+                            })}
                         </div>
                     )}
                 </section>

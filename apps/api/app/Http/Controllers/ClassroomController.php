@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Assignment;
 use App\Models\Classroom;
 use App\Models\Profile;
+use App\Models\Submission;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -19,7 +21,70 @@ class ClassroomController extends Controller
             $classrooms = $profile->taughtClassrooms()->withCount(['students', 'problems'])
                 ->orderByDesc('created_at')->get();
         } else {
-            $classrooms = $profile->enrolledClassrooms()->with('teacher:id,first_name,last_name')->withCount('problems')->orderByDesc('created_at')->get();
+            $classrooms = $profile->enrolledClassrooms()
+                ->with('teacher:id,first_name,last_name')
+                ->withCount('problems')
+                ->orderByDesc('created_at')
+                ->get();
+
+            $classroomIds = $classrooms->pluck('id')->all();
+            $pendingByClassroom = [];
+
+            if (count($classroomIds) > 0) {
+                $assignments = Assignment::query()
+                    ->with('problems:id')
+                    ->whereIn('classroom_id', $classroomIds)
+                    ->where(function ($q) use ($profile): void {
+                        $q->where('assign_to_all', true)
+                            ->orWhereHas('assignedStudents', function ($sq) use ($profile): void {
+                                $sq->where('profiles.id', $profile->id);
+                            });
+                    })
+                    ->get();
+
+                $allProblemIds = [];
+                foreach ($assignments as $a) {
+                    foreach ($a->problems as $p) {
+                        $allProblemIds[$p->id] = true;
+                    }
+                }
+
+                $solvedLookup = [];
+                if (count($allProblemIds) > 0) {
+                    $solvedIds = Submission::query()
+                        ->where('student_id', $profile->id)
+                        ->where('status', 'accepted')
+                        ->whereIn('problem_id', array_keys($allProblemIds))
+                        ->distinct()
+                        ->pluck('problem_id')
+                        ->all();
+
+                    foreach ($solvedIds as $pid) {
+                        $solvedLookup[$pid] = true;
+                    }
+                }
+
+                foreach ($assignments as $a) {
+                    $totalProblems = $a->problems->count();
+                    $solvedCount = 0;
+                    foreach ($a->problems as $p) {
+                        if (isset($solvedLookup[$p->id])) {
+                            $solvedCount++;
+                        }
+                    }
+
+                    if ($totalProblems === 0 || $solvedCount < $totalProblems) {
+                        $pendingByClassroom[$a->classroom_id] = ($pendingByClassroom[$a->classroom_id] ?? 0) + 1;
+                    }
+                }
+            }
+
+            foreach ($classrooms as $classroom) {
+                $classroom->setAttribute(
+                    'pending_assignments_count',
+                    $pendingByClassroom[$classroom->id] ?? 0
+                );
+            }
         }
 
         return response()->json([

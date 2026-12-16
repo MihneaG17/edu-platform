@@ -130,7 +130,7 @@ export default async function ProblemDetailPage(props: {
 
                     <div className="border-t border-zinc-100 pt-4">
                         <h3 className="text-sm font-semibold">
-                            {isTeacher ? 'Toate cazurile de test' : 'Exemple publice'} (
+                            {isTeacher ? 'Toate cazurile de test' : 'Exemple'} (
                             {problem.test_cases.length})
                         </h3>
 

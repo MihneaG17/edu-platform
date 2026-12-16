@@ -6,6 +6,7 @@ use App\Http\Controllers\AssignmentController;
 use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\ClassroomController;
 use App\Http\Controllers\ClassroomMaterialController;
+use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\ProblemController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\SubmissionController;
@@ -25,6 +26,7 @@ Route::middleware('supabase.auth')->group(function () {
     Route::patch('/me', [ProfileController::class, 'update']);
 
     Route::middleware('role:student,teacher')->group(function () {
+        Route::get('/notifications', [NotificationController::class, 'index']);
         Route::get('/catalog', [CatalogController::class, 'index']);
         Route::get('/catalog/lessons/{slug}', [CatalogController::class, 'lesson']);
         Route::get('/catalog/problems', [CatalogController::class, 'problems']);

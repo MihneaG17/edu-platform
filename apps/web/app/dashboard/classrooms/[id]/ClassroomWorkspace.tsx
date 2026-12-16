@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import ConfirmModal from '../../../components/ConfirmModal'
 import ProblemForm, { type EditableProblem } from './ProblemForm'
 import {
   createAssignmentAction,
@@ -69,6 +70,15 @@ export default function ClassroomWorkspace({
   const [matTitle, setMatTitle] = useState('')
   const [matContent, setMatContent] = useState('')
   const [isSavingMaterial, setIsSavingMaterial] = useState(false)
+
+  // Integrated delete confirmation modal state
+  const [pendingDelete, setPendingDelete] = useState<
+    | { type: 'problem'; id: string; name: string }
+    | { type: 'assignment'; id: string; name: string }
+    | { type: 'material'; id: string; name: string }
+    | null
+  >(null)
+  const [isDeleting, setIsDeleting] = useState(false)
 
   useEffect(() => {
     if (!isStudentDropdownOpen) return
@@ -171,26 +181,50 @@ export default function ClassroomWorkspace({
     router.refresh()
   }
 
-  async function handleDeleteAssignment(id: string) {
-    if (!window.confirm('Sigur vrei să ștergi această temă?')) return
-    const res = await deleteAssignmentAction(classroomId, id)
-    if (!res.ok) {
-      setError(res.error)
-      return
-    }
-    showSuccessToast('Tema a fost ștearsă.')
-    router.refresh()
-  }
+  async function handleConfirmDelete() {
+    if (!pendingDelete) return
+    setIsDeleting(true)
+    setError(null)
 
-  async function handleDeleteProblem(id: string) {
-    if (!window.confirm('Sigur vrei să ștergi această problemă și toate submisiile ei?')) return
-    const res = await deleteProblemAction(classroomId, id)
+    if (pendingDelete.type === 'problem') {
+      const res = await deleteProblemAction(classroomId, pendingDelete.id)
+      setIsDeleting(false)
+      setPendingDelete(null)
+      if (!res.ok) {
+        setError(res.error)
+        return
+      }
+      showSuccessToast('Problema a fost ștearsă.')
+      router.refresh()
+      return
+    }
+
+    if (pendingDelete.type === 'assignment') {
+      const res = await deleteAssignmentAction(classroomId, pendingDelete.id)
+      setIsDeleting(false)
+      setPendingDelete(null)
+      if (!res.ok) {
+        setError(res.error)
+        return
+      }
+      showSuccessToast('Tema a fost ștearsă.')
+      router.refresh()
+      return
+    }
+
+    const materialId = pendingDelete.id
+    const res = await deleteMaterialAction(classroomId, materialId)
+    setIsDeleting(false)
+    setPendingDelete(null)
     if (!res.ok) {
       setError(res.error)
       return
     }
-    showSuccessToast('Problema a fost ștearsă.')
-    router.refresh()
+    setMaterials((prev) => prev.filter((m) => m.id !== materialId))
+    if (readingMaterial?.id === materialId) {
+      setReadingMaterial(null)
+    }
+    showSuccessToast('Materialul a fost șters.')
   }
 
   async function handleMaterialFileChange(e: ChangeEvent<HTMLInputElement>) {
@@ -231,20 +265,6 @@ export default function ClassroomWorkspace({
         res.indexing.chunks_embedded > 0 ? ', indexat vectorial RAG' : ''
       }).`
     )
-  }
-
-  async function handleDeleteMaterial(materialId: string) {
-    if (!window.confirm('Sigur vrei să ștergi acest material de studiu?')) return
-    const res = await deleteMaterialAction(classroomId, materialId)
-    if (!res.ok) {
-      setError(res.error)
-      return
-    }
-    setMaterials((prev) => prev.filter((m) => m.id !== materialId))
-    if (readingMaterial?.id === materialId) {
-      setReadingMaterial(null)
-    }
-    showSuccessToast('Materialul a fost șters.')
   }
 
   return (
@@ -666,7 +686,9 @@ export default function ClassroomWorkspace({
                             </span>
                             <button
                               type="button"
-                              onClick={() => void handleDeleteAssignment(a.id)}
+                              onClick={() =>
+                                setPendingDelete({ type: 'assignment', id: a.id, name: a.title })
+                              }
                               className="text-rose-600 hover:underline"
                             >
                               Șterge
@@ -804,7 +826,13 @@ export default function ClassroomWorkspace({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleDeleteProblem(problem.id)}
+                            onClick={() =>
+                              setPendingDelete({
+                                type: 'problem',
+                                id: problem.id,
+                                name: problem.name,
+                              })
+                            }
                             className="font-semibold text-rose-600 hover:underline"
                           >
                             Șterge
@@ -927,7 +955,9 @@ export default function ClassroomWorkspace({
                     {isTeacher && (
                       <button
                         type="button"
-                        onClick={() => void handleDeleteMaterial(m.id)}
+                        onClick={() =>
+                          setPendingDelete({ type: 'material', id: m.id, name: m.title })
+                        }
                         className="font-semibold text-rose-600 hover:underline"
                       >
                         Șterge
@@ -1012,6 +1042,32 @@ export default function ClassroomWorkspace({
           </div>
         </div>
       )}
+
+      {/* Modală integrată de confirmare ștergere */}
+      <ConfirmModal
+        open={pendingDelete !== null}
+        title={
+          pendingDelete?.type === 'problem'
+            ? `Ștergi problema „${pendingDelete.name}”?`
+            : pendingDelete?.type === 'assignment'
+              ? `Ștergi tema „${pendingDelete.name}”?`
+              : pendingDelete?.type === 'material'
+                ? `Ștergi materialul „${pendingDelete.name}”?`
+                : 'Confirmă ștergerea'
+        }
+        description={
+          pendingDelete?.type === 'problem'
+            ? 'Această acțiune este ireversibilă. Problema, cazurile de test și toate submisiile asociate vor fi șterse definitiv.'
+            : pendingDelete?.type === 'assignment'
+              ? 'Tema va fi ștearsă din clasă. Problemele din catalog sau din clasă nu vor fi șterse.'
+              : 'Materialul și fragmentele lui indexate pentru Tutorul AI vor fi șterse definitiv.'
+        }
+        confirmLabel="Șterge definitiv"
+        cancelLabel="Anulează"
+        isLoading={isDeleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   )
 }

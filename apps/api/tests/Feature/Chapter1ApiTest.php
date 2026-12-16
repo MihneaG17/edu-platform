@@ -291,6 +291,31 @@ class Chapter1ApiTest extends TestCase
         }
         $this->assertSame(2, $countsByTitle['Tema pentru toți']);
         $this->assertSame(1, $countsByTitle['Tema de recuperare']);
+
+        // Dashboard classrooms endpoint returns accurate pending_assignments_count per student
+        $this->withToken($student1Token)
+            ->getJson('/api/classrooms')
+            ->assertOk()
+            ->assertJsonPath('classrooms.0.pending_assignments_count', 2);
+
+        $this->withToken($student2Token)
+            ->getJson('/api/classrooms')
+            ->assertOk()
+            ->assertJsonPath('classrooms.0.pending_assignments_count', 1);
+
+        // Notifications endpoint returns targeted & class-wide assignments accurately
+        $this->withToken($student1Token)
+            ->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonPath('unread_count', 2)
+            ->assertJsonCount(2, 'notifications');
+
+        $this->withToken($student2Token)
+            ->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonPath('unread_count', 1)
+            ->assertJsonCount(1, 'notifications')
+            ->assertJsonPath('notifications.0.title', 'Tema pentru toți');
     }
 
     private function makeJwt(string $userId): string

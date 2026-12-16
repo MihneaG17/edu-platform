@@ -335,51 +335,91 @@ TXT;
     }
 
     /**
-     * Retrieve top relevant excerpts from classroom_materials via pgvector (or text fallback).
+     * Retrieve top relevant excerpts from curriculum_lessons and classroom_material_chunks/materials via pgvector.
      *
      * @return array<int, array{title: string, excerpt: string}>
      */
     private function retrieveRelevantMaterials(Problem $problem, string $studentMessage, string $provider): array
     {
-        if (!$problem->classroom_id) {
-            return [];
+        $limit = (int) config('ai.tutor.max_rag_chunks', 3);
+        $excerpts = [];
+
+        // 1. If the problem belongs to a public curriculum lesson, inject the lesson theory directly.
+        if ($problem->lesson_id) {
+            try {
+                $lesson = $problem->relationLoaded('lesson')
+                    ? $problem->lesson
+                    : $problem->lesson()->first(['id', 'title', 'content_markdown']);
+
+                if ($lesson) {
+                    $excerpts[] = [
+                        'title' => 'Lecție catalog: ' . (string) $lesson->title,
+                        'excerpt' => $this->truncate((string) $lesson->content_markdown, 1400),
+                    ];
+                }
+            } catch (Throwable $e) {
+                Log::debug('Skipped curriculum_lesson RAG lookup', ['error' => $e->getMessage()]);
+            }
         }
 
-        $limit = (int) config('ai.tutor.max_rag_chunks', 3);
+        if (! $problem->classroom_id) {
+            return $excerpts;
+        }
 
         try {
-            $hasMaterials = ClassroomMaterial::where('classroom_id', $problem->classroom_id)->exists();
-            if (!$hasMaterials) {
-                return [];
+            $hasMaterials = ClassroomMaterial::query()->where('classroom_id', $problem->classroom_id)->exists();
+            if (! $hasMaterials) {
+                return $excerpts;
             }
 
-            // Use pgvector cosine similarity when running on PostgreSQL and embeddings exist.
+            // 2. Use pgvector cosine similarity on classroom_material_chunks (or classroom_materials) when on PostgreSQL.
             if (DB::getDriverName() === 'pgsql') {
-                $hasEmbeddings = DB::table('classroom_materials')
-                    ->where('classroom_id', $problem->classroom_id)
-                    ->whereNotNull('embedding')
-                    ->exists();
+                $queryText = trim($problem->name . ' ' . implode(' ', $problem->concept_tags ?? []) . ' ' . $studentMessage);
+                $vector = $this->generateQueryEmbedding($queryText, $provider);
 
-                if ($hasEmbeddings) {
-                    $queryText = trim($problem->name . ' ' . implode(' ', $problem->concept_tags ?? []) . ' ' . $studentMessage);
-                    $vector = $this->generateQueryEmbedding($queryText, $provider);
+                if ($vector !== null) {
+                    $vectorLiteral = '[' . implode(',', $vector) . ']';
 
-                    if ($vector !== null) {
-                        $vectorLiteral = '[' . implode(',', $vector) . ']';
-                        $rows = DB::select(
-                            'SELECT title, content_text FROM classroom_materials WHERE classroom_id = ? AND embedding IS NOT NULL ORDER BY embedding <=> ?::vector LIMIT ?',
-                            [$problem->classroom_id, $vectorLiteral, $limit]
-                        );
+                    $chunkRows = DB::select(
+                        'SELECT m.title, c.chunk_text AS content_text
+                         FROM classroom_material_chunks c
+                         INNER JOIN classroom_materials m ON m.id = c.material_id
+                         WHERE m.classroom_id = ? AND c.embedding IS NOT NULL
+                         ORDER BY c.embedding <=> ?::vector
+                         LIMIT ?',
+                        [$problem->classroom_id, $vectorLiteral, $limit]
+                    );
 
-                        return array_map(fn($row) => [
-                            'title' => (string) $row->title,
-                            'excerpt' => $this->truncate((string) $row->content_text, 1200),
-                        ], $rows);
+                    if (count($chunkRows) > 0) {
+                        foreach ($chunkRows as $row) {
+                            $excerpts[] = [
+                                'title' => (string) $row->title,
+                                'excerpt' => $this->truncate((string) $row->content_text, 1000),
+                            ];
+                        }
+
+                        return $excerpts;
+                    }
+
+                    $matRows = DB::select(
+                        'SELECT title, content_text FROM classroom_materials WHERE classroom_id = ? AND embedding IS NOT NULL ORDER BY embedding <=> ?::vector LIMIT ?',
+                        [$problem->classroom_id, $vectorLiteral, $limit]
+                    );
+
+                    if (count($matRows) > 0) {
+                        foreach ($matRows as $row) {
+                            $excerpts[] = [
+                                'title' => (string) $row->title,
+                                'excerpt' => $this->truncate((string) $row->content_text, 1200),
+                            ];
+                        }
+
+                        return $excerpts;
                     }
                 }
             }
 
-            // Lightweight text fallback when materials exist without embeddings yet.
+            // 3. Lightweight text fallback when materials exist without embeddings yet.
             /** @var Collection<int, ClassroomMaterial> $materials */
             $materials = ClassroomMaterial::query()
                 ->where('classroom_id', $problem->classroom_id)
@@ -387,7 +427,6 @@ TXT;
                 ->limit($limit)
                 ->get(['title', 'content_text']);
 
-            $excerpts = [];
             foreach ($materials as $mat) {
                 $excerpts[] = [
                     'title' => (string) $mat->title,
@@ -399,7 +438,7 @@ TXT;
         } catch (Throwable $e) {
             Log::debug('Skipped classroom_materials RAG lookup', ['error' => $e->getMessage()]);
 
-            return [];
+            return $excerpts;
         }
     }
 

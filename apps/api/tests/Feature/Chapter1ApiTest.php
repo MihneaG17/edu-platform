@@ -440,6 +440,49 @@ class Chapter1ApiTest extends TestCase
         $this->assertDatabaseHas('problems', ['id' => $this->publicProblem->id, 'is_public' => true]);
     }
 
+    public function test_teacher_can_remove_individual_student_from_classroom(): void
+    {
+        $teacherToken = $this->makeJwt($this->teacherId);
+        $studentToken = $this->makeJwt($this->studentId);
+
+        // Assign a targeted assignment to this student
+        $assignmentRes = $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/assignments", [
+                'title' => 'Tema individuală',
+                'problem_ids' => [$this->publicProblem->id],
+                'assign_to_all' => false,
+                'student_ids' => [$this->studentId],
+            ])
+            ->assertCreated();
+        $assignmentId = (string) $assignmentRes->json('assignment.id');
+
+        // Student cannot remove themselves via teacher endpoint
+        $this->withToken($studentToken)
+            ->deleteJson("/api/classrooms/{$this->classroom->id}/students/{$this->studentId}")
+            ->assertForbidden();
+
+        // Owner teacher removes the student
+        $this->withToken($teacherToken)
+            ->deleteJson("/api/classrooms/{$this->classroom->id}/students/{$this->studentId}")
+            ->assertOk();
+
+        // Student is detached from classroom and targeted assignments, while profile stays intact
+        $this->assertDatabaseMissing('classroom_students', [
+            'classroom_id' => $this->classroom->id,
+            'student_id' => $this->studentId,
+        ]);
+        $this->assertDatabaseMissing('assignment_students', [
+            'assignment_id' => $assignmentId,
+            'student_id' => $this->studentId,
+        ]);
+        $this->assertDatabaseHas('profiles', ['id' => $this->studentId]);
+
+        // Removing again returns 404
+        $this->withToken($teacherToken)
+            ->deleteJson("/api/classrooms/{$this->classroom->id}/students/{$this->studentId}")
+            ->assertNotFound();
+    }
+
     private function buildMinimalPdf(string $text): string
     {
         $escaped = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $text);

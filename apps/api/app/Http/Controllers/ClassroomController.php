@@ -237,4 +237,49 @@ class ClassroomController extends Controller
             'message' => 'Clasa și datele asociate (teme, probleme custom, materiale) au fost șterse.',
         ]);
     }
+
+    public function removeStudent(Request $request, string $id, string $studentId): JsonResponse
+    {
+        /** @var Profile $profile */
+        $profile = $request->attributes->get('profile');
+
+        /** @var Classroom|null $classroom */
+        $classroom = Classroom::query()->find($id);
+
+        if (! $classroom) {
+            return response()->json(['message' => 'Clasa nu a fost găsită.'], 404);
+        }
+
+        if ($classroom->teacher_id !== $profile->id) {
+            return response()->json(['message' => 'Doar profesorul proprietar poate exclude elevi din această clasă.'], 403);
+        }
+
+        $isEnrolled = $classroom->students()
+            ->where('profiles.id', $studentId)
+            ->exists();
+
+        if (! $isEnrolled) {
+            return response()->json(['message' => 'Elevul nu este înscris în această clasă.'], 404);
+        }
+
+        DB::transaction(function () use ($classroom, $studentId): void {
+            $classroom->students()->detach($studentId);
+
+            $assignmentIds = Assignment::query()
+                ->where('classroom_id', $classroom->id)
+                ->pluck('id')
+                ->all();
+
+            if (count($assignmentIds) > 0) {
+                DB::table('assignment_students')
+                    ->whereIn('assignment_id', $assignmentIds)
+                    ->where('student_id', $studentId)
+                    ->delete();
+            }
+        });
+
+        return response()->json([
+            'message' => 'Elevul a fost exclus din clasă.',
+        ]);
+    }
 }

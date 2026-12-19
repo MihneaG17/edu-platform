@@ -58,7 +58,7 @@ export default function DeleteClassroomButton({
       <ConfirmModal
         open={open}
         title="Ștergi această clasă?"
-        description={`Ești sigur că vrei să ștergi definitiv clasa „${classroomName}”? Elevii vor fi dezasociați (conturile lor rămân intacte), iar temele, problemele custom și materialele clasei vor fi șterse. Problemele din catalogul public nu sunt afectate.`}
+        description={`Ești sigur că vrei să ștergi definitiv clasa „${classroomName}”? Elevii vor fi dezasociați, iar temele, problemele custom și materialele clasei vor fi șterse. Problemele din catalogul public nu sunt afectate.`}
         confirmLabel="Șterge definitiv"
         isLoading={isDeleting}
         onCancel={() => setOpen(false)}

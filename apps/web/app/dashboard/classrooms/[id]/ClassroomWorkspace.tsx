@@ -11,6 +11,7 @@ import {
   deleteAssignmentAction,
   deleteMaterialAction,
   deleteProblemAction,
+  removeStudentAction,
   type AssignmentRecord,
   type CatalogProblemOption,
   type ClassroomMaterialRecord,
@@ -74,14 +75,39 @@ export default function ClassroomWorkspace({
   const materialFileInputRef = useRef<HTMLInputElement | null>(null)
   const [isSavingMaterial, setIsSavingMaterial] = useState(false)
 
+  // Student row action menu state
+  const [openStudentMenuId, setOpenStudentMenuId] = useState<string | null>(null)
+  const studentMenuRef = useRef<HTMLDivElement | null>(null)
+
   // Integrated delete confirmation modal state
   const [pendingDelete, setPendingDelete] = useState<
     | { type: 'problem'; id: string; name: string }
     | { type: 'assignment'; id: string; name: string }
     | { type: 'material'; id: string; name: string }
+    | { type: 'student'; id: string; name: string }
     | null
   >(null)
   const [isDeleting, setIsDeleting] = useState(false)
+
+  useEffect(() => {
+    if (!openStudentMenuId) return
+    function handleOutsideClick(e: MouseEvent) {
+      if (studentMenuRef.current && !studentMenuRef.current.contains(e.target as Node)) {
+        setOpenStudentMenuId(null)
+      }
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setOpenStudentMenuId(null)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [openStudentMenuId])
 
   useEffect(() => {
     if (!isStudentDropdownOpen) return
@@ -219,6 +245,21 @@ export default function ClassroomWorkspace({
         return
       }
       showSuccessToast('Tema a fost ștearsă.')
+      router.refresh()
+      return
+    }
+
+    if (pendingDelete.type === 'student') {
+      const studentId = pendingDelete.id
+      const res = await removeStudentAction(classroomId, studentId)
+      setIsDeleting(false)
+      setPendingDelete(null)
+      if (!res.ok) {
+        setError(res.error)
+        return
+      }
+      setSelectedStudentIds((prev) => prev.filter((id) => id !== studentId))
+      showSuccessToast('Elevul a fost exclus din clasă.')
       router.refresh()
       return
     }
@@ -1171,14 +1212,82 @@ export default function ClassroomWorkspace({
               </p>
             ) : (
               <ul className="mt-4 divide-y divide-zinc-100">
-                {students.map((st) => (
-                  <li key={st.id} className="flex items-center justify-between py-2.5 text-sm">
-                    <span className="font-medium text-zinc-900">
-                      {[st.first_name, st.last_name].filter(Boolean).join(' ') || 'Elev'}
-                    </span>
-                    <span className="text-xs text-zinc-500">{st.email}</span>
-                  </li>
-                ))}
+                {students.map((st) => {
+                  const fullName = formatStudentLabel(st)
+                  const isMenuOpen = openStudentMenuId === st.id
+                  return (
+                    <li
+                      key={st.id}
+                      className="flex items-center justify-between gap-3 py-2.5 text-sm"
+                    >
+                      <span className="font-medium text-zinc-900">{fullName}</span>
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs text-zinc-500">{st.email}</span>
+                        <div
+                          className="relative"
+                          ref={isMenuOpen ? studentMenuRef : null}
+                        >
+                          <button
+                            type="button"
+                            aria-label={`Acțiuni pentru ${fullName}`}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            onClick={() =>
+                              setOpenStudentMenuId((prev) => (prev === st.id ? null : st.id))
+                            }
+                            className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700"
+                          >
+                            <svg
+                              viewBox="0 0 20 20"
+                              fill="currentColor"
+                              className="h-4 w-4"
+                              aria-hidden="true"
+                            >
+                              <path d="M10 3a1.5 1.5 0 110 3 1.5 1.5 0 010-3zm0 5.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3zm0 5.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3z" />
+                            </svg>
+                          </button>
+
+                          {isMenuOpen && (
+                            <div
+                              role="menu"
+                              className="absolute right-0 top-8 z-30 w-44 rounded-lg border border-zinc-200 bg-white py-1 shadow-lg"
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenStudentMenuId(null)
+                                  setPendingDelete({
+                                    type: 'student',
+                                    id: st.id,
+                                    name: fullName,
+                                  })
+                                }}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50"
+                              >
+                                <svg
+                                  viewBox="0 0 20 20"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth={1.75}
+                                  className="h-3.5 w-3.5 shrink-0"
+                                  aria-hidden="true"
+                                >
+                                  <path
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    d="M13 7a4 4 0 11-8 0 4 4 0 018 0zM3 17a6 6 0 0110-4.47M14 13l4 4m0-4l-4 4"
+                                  />
+                                </svg>
+                                Exclude din clasă
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </section>
@@ -1212,7 +1321,7 @@ export default function ClassroomWorkspace({
         </div>
       )}
 
-      {/* Modală integrată de confirmare ștergere */}
+      {/* Modală integrată de confirmare ștergere / excludere */}
       <ConfirmModal
         open={pendingDelete !== null}
         title={
@@ -1222,16 +1331,20 @@ export default function ClassroomWorkspace({
               ? `Ștergi tema „${pendingDelete.name}”?`
               : pendingDelete?.type === 'material'
                 ? `Ștergi materialul „${pendingDelete.name}”?`
-                : 'Confirmă ștergerea'
+                : pendingDelete?.type === 'student'
+                  ? `Excluzi elevul „${pendingDelete.name}” din clasă?`
+                  : 'Confirmă ștergerea'
         }
         description={
           pendingDelete?.type === 'problem'
             ? 'Această acțiune este ireversibilă. Problema, cazurile de test și toate submisiile asociate vor fi șterse definitiv.'
             : pendingDelete?.type === 'assignment'
               ? 'Tema va fi ștearsă din clasă. Problemele din catalog sau din clasă nu vor fi șterse.'
-              : 'Materialul și fragmentele lui indexate pentru Tutorul AI vor fi șterse definitiv.'
+              : pendingDelete?.type === 'student'
+                ? 'Elevul va fi eliminat din această clasă și nu va mai avea acces la temele, problemele și materialele ei. Contul și progresul general al elevului rămân intacte.'
+                : 'Materialul și fragmentele lui indexate pentru Tutorul AI vor fi șterse definitiv.'
         }
-        confirmLabel="Șterge definitiv"
+        confirmLabel={pendingDelete?.type === 'student' ? 'Exclude elevul' : 'Șterge definitiv'}
         cancelLabel="Anulează"
         isLoading={isDeleting}
         onConfirm={() => void handleConfirmDelete()}

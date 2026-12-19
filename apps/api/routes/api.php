@@ -49,6 +49,7 @@ Route::middleware('supabase.auth')->group(function () {
     Route::middleware('role:teacher')->group(function () {
         Route::post('/classrooms', [ClassroomController::class, 'store']);
         Route::delete('/classrooms/{id}', [ClassroomController::class, 'destroy']);
+        Route::delete('/classrooms/{id}/students/{studentId}', [ClassroomController::class, 'removeStudent']);
         Route::post('/classrooms/{classroomId}/problems', [ProblemController::class, 'store']);
         Route::put('/problems/{id}', [ProblemController::class, 'update']);
         Route::delete('/problems/{id}', [ProblemController::class, 'destroy']);

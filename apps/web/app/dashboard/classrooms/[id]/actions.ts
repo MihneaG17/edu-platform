@@ -226,3 +226,19 @@ export async function deleteClassroomAction(
     return { ok: false, error: parseApiError(error, 'Nu s-a putut șterge clasa.') }
   }
 }
+
+export async function removeStudentAction(
+  classroomId: string,
+  studentId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await fetchLaravelApi(`/api/classrooms/${classroomId}/students/${studentId}`, {
+      method: 'DELETE',
+    })
+    revalidatePath(`/dashboard/classrooms/${classroomId}`)
+    revalidatePath('/dashboard')
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: parseApiError(error, 'Nu s-a putut exclude elevul din clasă.') }
+  }
+}

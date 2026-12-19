@@ -33,6 +33,7 @@ export default async function Home() {
               <div className="flex items-center gap-3">
                 <Link
                   href="/dashboard"
+                  prefetch={false}
                   className="rounded-lg bg-black px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800"
                 >
                   Mergi la Dashboard
@@ -84,6 +85,7 @@ export default async function Home() {
           <div className="mt-8 flex gap-4">
             <Link
               href={user ? '/dashboard' : '/signup'}
+              prefetch={false}
               className="rounded-lg bg-black px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-zinc-800"
             >
               {user ? 'Deschide Dashboard' : 'Începe acum'}

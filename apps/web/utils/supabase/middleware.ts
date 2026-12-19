@@ -44,8 +44,13 @@ export async function updateSession(request: NextRequest) {
     }
   )
 
-  const { data } = await supabase.auth.getClaims()
-  const isAuthenticated = Boolean(data?.claims?.sub)
+  let isAuthenticated = false
+  try {
+    const { data, error } = await supabase.auth.getClaims()
+    isAuthenticated = !error && Boolean(data?.claims?.sub)
+  } catch {
+    isAuthenticated = false
+  }
 
   if (!isAuthenticated && isProtected) {
     const url = request.nextUrl.clone()

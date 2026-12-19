@@ -45,16 +45,20 @@ export const getAuthUser = cache(async (): Promise<AuthUser | null> => {
         return null
     }
 
-    const supabase = await createClient()
-    const { data } = await supabase.auth.getClaims()
-    const claims = data?.claims
+    try {
+        const supabase = await createClient()
+        const { data, error } = await supabase.auth.getClaims()
+        const claims = error ? null : data?.claims
 
-    if (!claims?.sub) {
+        if (!claims?.sub) {
+            return null
+        }
+
+        return {
+            id: claims.sub,
+            email: typeof claims.email === 'string' ? claims.email : undefined,
+        }
+    } catch {
         return null
-    }
-
-    return {
-        id: claims.sub,
-        email: typeof claims.email === 'string' ? claims.email : undefined,
     }
 })

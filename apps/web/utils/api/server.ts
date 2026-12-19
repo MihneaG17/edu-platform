@@ -29,10 +29,14 @@ export async function fetchLaravelApi<T>(
         headers.set('Authorization', `Bearer ${accessToken}`)
     }
 
+    const method = (options.method ?? 'GET').toUpperCase()
+    const timeoutMs = method === 'GET' ? 15_000 : 45_000
+
     const response = await fetch(`${API_BASE_URL}${path}`, {
         ...options,
         headers,
         cache: 'no-store',
+        signal: options.signal ?? AbortSignal.timeout(timeoutMs),
     })
 
     if (!response.ok) {

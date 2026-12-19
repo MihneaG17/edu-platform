@@ -169,8 +169,13 @@ export default function AnalyticsDashboard({
       }
     }
     if (drawerMode !== 'none') {
+      const previousOverflow = document.body.style.overflow
+      document.body.style.overflow = 'hidden'
       window.addEventListener('keydown', handleKeyDown)
-      return () => window.removeEventListener('keydown', handleKeyDown)
+      return () => {
+        document.body.style.overflow = previousOverflow
+        window.removeEventListener('keydown', handleKeyDown)
+      }
     }
   }, [drawerMode])
 
@@ -541,6 +546,7 @@ export default function AnalyticsDashboard({
                   <BarChart
                     data={assignmentChartData}
                     margin={{ top: 8, right: 16, left: 0, bottom: 4 }}
+                    barCategoryGap="28%"
                   >
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e4e4e7" />
                     <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#3f3f46' }} />
@@ -549,6 +555,7 @@ export default function AnalyticsDashboard({
                       tick={{ fontSize: 11, fill: '#71717a' }}
                     />
                     <Tooltip
+                      cursor={{ fill: 'rgba(113, 113, 122, 0.12)' }}
                       contentStyle={{
                         borderRadius: '0.75rem',
                         border: '1px solid #e4e4e7',
@@ -556,14 +563,15 @@ export default function AnalyticsDashboard({
                       }}
                     />
                     <Legend wrapperStyle={{ fontSize: '11px' }} />
-                    <Bar dataKey="laTimp" name="La timp" stackId="a" fill="#10b981" />
-                    <Bar dataKey="intarziere" name="Cu întârziere" stackId="a" fill="#f59e0b" />
-                    <Bar dataKey="inLucru" name="În lucru" stackId="a" fill="#60a5fa" />
+                    <Bar dataKey="laTimp" name="La timp" stackId="a" fill="#10b981" maxBarSize={72} />
+                    <Bar dataKey="intarziere" name="Cu întârziere" stackId="a" fill="#f59e0b" maxBarSize={72} />
+                    <Bar dataKey="inLucru" name="În lucru" stackId="a" fill="#60a5fa" maxBarSize={72} />
                     <Bar
                       dataKey="nepredate"
                       name="Nepredate"
                       stackId="a"
                       fill="#d4d4d8"
+                      maxBarSize={72}
                       radius={[4, 4, 0, 0]}
                     />
                   </BarChart>

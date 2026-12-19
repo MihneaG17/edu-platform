@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import MonacoCodeEditor from './MonacoCodeEditor'
 import {
@@ -116,8 +116,15 @@ export default function CodeWorkspace({
   const [showCustomInput, setShowCustomInput] = useState(false)
   const [customInput, setCustomInput] = useState('')
   const [loadedSubId, setLoadedSubId] = useState<string | null>(null)
+  const resultsRef = useRef<HTMLDivElement | null>(null)
 
   const isBusy = isRunning || isSubmitting
+
+  function scrollToResults() {
+    requestAnimationFrame(() => {
+      resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
 
   function handleResetCode() {
     onEditorContentChange(0, true)
@@ -139,6 +146,7 @@ export default function CodeWorkspace({
 
     if (!result.ok) {
       setError(result.error)
+      scrollToResults()
       return
     }
 
@@ -146,6 +154,7 @@ export default function CodeWorkspace({
       setEvaluation(null)
       setCustomResult(result.custom_result)
       onQuickRunComplete({ customResult: result.custom_result })
+      scrollToResults()
       return
     }
 
@@ -153,6 +162,7 @@ export default function CodeWorkspace({
     setEvaluation(result.evaluation)
     setEvaluationLabel('Test rapid (doar exemple publice)')
     onQuickRunComplete({ evaluation: result.evaluation })
+    scrollToResults()
   }
 
   async function handleSubmit() {
@@ -173,6 +183,7 @@ export default function CodeWorkspace({
 
     if (!result.ok) {
       setError(result.error)
+      scrollToResults()
       return
     }
 
@@ -185,6 +196,8 @@ export default function CodeWorkspace({
       setGamification(result.gamification)
       router.refresh()
     }
+
+    scrollToResults()
   }
 
   return (
@@ -275,6 +288,8 @@ export default function CodeWorkspace({
         )}
       </div>
 
+      {/* Ancoră scroll automat pentru rezultate evaluare */}
+      <div ref={resultsRef} className="scroll-mt-20 space-y-6">
       {/* Banner XP & Streak */}
       {gamification && gamification.xp_awarded > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-sm text-emerald-900">
@@ -434,6 +449,7 @@ export default function CodeWorkspace({
           )}
         </div>
       )}
+      </div>
 
       {/* Istoricul submisiilor cu incarcare in editor */}
       <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">

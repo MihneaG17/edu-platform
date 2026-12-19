@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import ProfileMenu, { type ProfileMenuUser } from '../dashboard/ProfileMenu'
 import NotificationBell from './NotificationBell'
+import ThemeToggle from './ThemeToggle'
 
 export default function AppNavbar({ user }: { user: ProfileMenuUser }) {
   const pathname = usePathname()
@@ -53,6 +54,7 @@ export default function AppNavbar({ user }: { user: ProfileMenuUser }) {
         </div>
 
         <div className="flex items-center gap-2.5">
+          <ThemeToggle />
           <NotificationBell isTeacher={isTeacher} />
           <ProfileMenu user={user} />
         </div>

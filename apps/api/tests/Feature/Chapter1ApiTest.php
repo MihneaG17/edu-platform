@@ -372,6 +372,74 @@ class Chapter1ApiTest extends TestCase
         $this->assertGreaterThanOrEqual(1, (int) $material->chunks_count);
     }
 
+    public function test_teacher_can_delete_classroom_and_cascade_classroom_data(): void
+    {
+        $teacherToken = $this->makeJwt($this->teacherId);
+        $studentToken = $this->makeJwt($this->studentId);
+
+        $otherTeacherId = (string) Str::uuid();
+        DB::table('profiles')->insert([
+            'id' => $otherTeacherId,
+            'first_name' => 'Alt',
+            'last_name' => 'Prof',
+            'email' => 'altprof@test.ro',
+            'role' => 'teacher',
+            'created_at' => now(),
+        ]);
+        $otherTeacherToken = $this->makeJwt($otherTeacherId);
+
+        // Create custom problem, assignment (mixing public + custom), and study material in the classroom
+        $customProblem = $this->classroom->problems()->create([
+            'name' => 'Problemă custom clasă',
+            'description' => 'Descriere problemă.',
+            'difficulty' => 'easy',
+            'is_public' => false,
+        ]);
+
+        $assignmentRes = $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/assignments", [
+                'title' => 'Tema clasei',
+                'problem_ids' => [$this->publicProblem->id, $customProblem->id],
+            ])
+            ->assertCreated();
+        $assignmentId = (string) $assignmentRes->json('assignment.id');
+
+        $materialRes = $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/materials", [
+                'title' => 'Material clasă',
+                'content_text' => 'Conținut teoretic pentru elevi.',
+            ])
+            ->assertCreated();
+        $materialId = (string) $materialRes->json('material.id');
+
+        // Student and another teacher cannot delete the classroom
+        $this->withToken($studentToken)
+            ->deleteJson("/api/classrooms/{$this->classroom->id}")
+            ->assertForbidden();
+
+        $this->withToken($otherTeacherToken)
+            ->deleteJson("/api/classrooms/{$this->classroom->id}")
+            ->assertForbidden();
+
+        // Owner teacher deletes the classroom
+        $this->withToken($teacherToken)
+            ->deleteJson("/api/classrooms/{$this->classroom->id}")
+            ->assertOk();
+
+        // Classroom, enrollments, assignments, custom problems, and materials are deleted
+        $this->assertDatabaseMissing('classrooms', ['id' => $this->classroom->id]);
+        $this->assertDatabaseMissing('classroom_students', ['classroom_id' => $this->classroom->id]);
+        $this->assertDatabaseMissing('assignments', ['id' => $assignmentId]);
+        $this->assertDatabaseMissing('assignment_problems', ['assignment_id' => $assignmentId]);
+        $this->assertDatabaseMissing('problems', ['id' => $customProblem->id]);
+        $this->assertDatabaseMissing('classroom_materials', ['id' => $materialId]);
+        $this->assertDatabaseMissing('classroom_material_chunks', ['material_id' => $materialId]);
+
+        // Student profiles and public catalog problems remain intact
+        $this->assertDatabaseHas('profiles', ['id' => $this->studentId]);
+        $this->assertDatabaseHas('problems', ['id' => $this->publicProblem->id, 'is_public' => true]);
+    }
+
     private function buildMinimalPdf(string $text): string
     {
         $escaped = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $text);

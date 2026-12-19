@@ -222,71 +222,69 @@ export default function CatalogExplorer({
         </div>
 
         {/* Search & Filter Controls */}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-          <div className="sm:col-span-2">
-            <input
-              type="search"
-              value={search}
+        <div className="space-y-3">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              if (e.target.value.trim()) setViewMode('problems')
+            }}
+            placeholder="Caută problemă, lecție sau concept (ex: palindrom, Euclid)..."
+            aria-label="Caută probleme în catalog"
+            className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+          />
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <select
+              value={gradeSlug}
               onChange={(e) => {
-                setSearch(e.target.value)
-                if (e.target.value.trim()) setViewMode('problems')
+                handleGradeChange(e.target.value)
+                if (e.target.value) setViewMode('problems')
               }}
-              placeholder="Caută problemă, lecție sau concept (ex: palindrom, Euclid)..."
-              aria-label="Caută probleme în catalog"
-              className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
-            />
-          </div>
+              aria-label="Filtrează după clasă"
+              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
+            >
+              <option value="">Toate clasele</option>
+              {grades.map((g) => (
+                <option key={g.id} value={g.slug}>
+                  {g.title}
+                </option>
+              ))}
+            </select>
 
-          <select
-            value={gradeSlug}
-            onChange={(e) => {
-              handleGradeChange(e.target.value)
-              if (e.target.value) setViewMode('problems')
-            }}
-            aria-label="Filtrează după clasă"
-            className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
-          >
-            <option value="">Toate clasele</option>
-            {grades.map((g) => (
-              <option key={g.id} value={g.slug}>
-                {g.title}
-              </option>
-            ))}
-          </select>
+            <select
+              value={chapterSlug}
+              onChange={(e) => {
+                setChapterSlug(e.target.value)
+                if (e.target.value) setViewMode('problems')
+              }}
+              aria-label="Filtrează după capitol"
+              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
+            >
+              <option value="">Toate capitolele</option>
+              {availableChapters.map((ch) => (
+                <option key={ch.slug} value={ch.slug}>
+                  {gradeSlug ? ch.title : `${ch.gradeTitle} — ${ch.title}`}
+                </option>
+              ))}
+            </select>
 
-          <select
-            value={chapterSlug}
-            onChange={(e) => {
-              setChapterSlug(e.target.value)
-              if (e.target.value) setViewMode('problems')
-            }}
-            aria-label="Filtrează după capitol"
-            className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
-          >
-            <option value="">Toate capitolele</option>
-            {availableChapters.map((ch) => (
-              <option key={ch.slug} value={ch.slug}>
-                {gradeSlug ? ch.title : `${ch.gradeTitle} — ${ch.title}`}
-              </option>
-            ))}
-          </select>
+            <select
+              value={difficulty}
+              onChange={(e) => {
+                setDifficulty(e.target.value)
+                if (e.target.value) setViewMode('problems')
+              }}
+              aria-label="Filtrează după dificultate"
+              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
+            >
+              <option value="">Orice dificultate</option>
+              <option value="easy">Ușor (Easy)</option>
+              <option value="medium">Mediu (Medium)</option>
+              <option value="hard">Dificil (Hard)</option>
+            </select>
 
-          <select
-            value={difficulty}
-            onChange={(e) => {
-              setDifficulty(e.target.value)
-              if (e.target.value) setViewMode('problems')
-            }}
-            aria-label="Filtrează după dificultate"
-            className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
-          >
-            <option value="">Orice dificultate</option>
-            <option value="easy">Ușor (Easy)</option>
-            <option value="medium">Mediu (Medium)</option>
-            <option value="hard">Dificil (Hard)</option>
-          </select>
-
-          <div className="flex gap-2">
             <select
               value={tagFilter}
               onChange={(e) => {
@@ -294,9 +292,9 @@ export default function CatalogExplorer({
                 if (e.target.value) setViewMode('problems')
               }}
               aria-label="Filtrează după concept"
-              className="w-1/2 rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
+              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
             >
-              <option value="">Concept</option>
+              <option value="">Toate conceptele</option>
               {allTags.map((tag) => (
                 <option key={tag} value={tag}>
                   #{tag}
@@ -312,9 +310,9 @@ export default function CatalogExplorer({
                 if (next !== 'all') setViewMode('problems')
               }}
               aria-label="Filtrează după status"
-              className="w-1/2 rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
+              className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 focus:border-zinc-900 focus:outline-none"
             >
-              <option value="all">Status</option>
+              <option value="all">Orice status</option>
               <option value="unsolved">Nerezolvate</option>
               <option value="solved">Rezolvate</option>
             </select>

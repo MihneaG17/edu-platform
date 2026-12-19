@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { getAuthUser } from '../../../../utils/supabase/server'
 import { fetchLaravelApi } from '../../../../utils/api/server'
 import ClassroomWorkspace, { type StudentSummary } from './ClassroomWorkspace'
+import DeleteClassroomButton from './DeleteClassroomButton'
 import type { EditableProblem } from './ProblemForm'
 import type {
     AssignmentRecord,
@@ -82,6 +83,10 @@ export default async function ClassroomDetailPage(props: {
                             >
                                 Analiză &amp; Rapoarte AI →
                             </Link>
+                            <DeleteClassroomButton
+                                classroomId={classroom.id}
+                                classroomName={classroom.name}
+                            />
                         </div>
                     )}
                 </div>

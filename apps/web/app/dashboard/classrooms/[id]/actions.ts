@@ -212,3 +212,17 @@ export async function deleteMaterialAction(
     return { ok: false, error: parseApiError(error, 'Nu s-a putut șterge materialul.') }
   }
 }
+
+export async function deleteClassroomAction(
+  classroomId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await fetchLaravelApi(`/api/classrooms/${classroomId}`, {
+      method: 'DELETE',
+    })
+    revalidatePath('/dashboard')
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: parseApiError(error, 'Nu s-a putut șterge clasa.') }
+  }
+}

@@ -4,10 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\Assignment;
 use App\Models\Classroom;
+use App\Models\ClassroomMaterial;
+use App\Models\Problem;
 use App\Models\Profile;
 use App\Models\Submission;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class ClassroomController extends Controller
@@ -174,6 +177,64 @@ class ClassroomController extends Controller
         return response()->json([
             'viewer_role' => $profile->role,
             'classroom' => $classroom,
+        ]);
+    }
+
+    public function destroy(Request $request, string $id): JsonResponse
+    {
+        /** @var Profile $profile */
+        $profile = $request->attributes->get('profile');
+
+        /** @var Classroom|null $classroom */
+        $classroom = Classroom::query()->find($id);
+
+        if (! $classroom) {
+            return response()->json(['message' => 'Clasa nu a fost găsită.'], 404);
+        }
+
+        if ($classroom->teacher_id !== $profile->id) {
+            return response()->json(['message' => 'Doar profesorul proprietar poate șterge această clasă.'], 403);
+        }
+
+        DB::transaction(function () use ($classroom): void {
+            // 1. Disassociate enrolled students (profiles, XP & streak remain intact)
+            $classroom->students()->detach();
+
+            // 2. Delete classroom assignments and their pivot links (public catalog problems remain intact)
+            $assignmentIds = Assignment::query()
+                ->where('classroom_id', $classroom->id)
+                ->pluck('id')
+                ->all();
+
+            if (count($assignmentIds) > 0) {
+                DB::table('assignment_problems')->whereIn('assignment_id', $assignmentIds)->delete();
+                DB::table('assignment_students')->whereIn('assignment_id', $assignmentIds)->delete();
+                Assignment::query()->whereIn('id', $assignmentIds)->delete();
+            }
+
+            // 3. Delete classroom study materials and their vector chunks
+            $materialIds = ClassroomMaterial::query()
+                ->where('classroom_id', $classroom->id)
+                ->pluck('id')
+                ->all();
+
+            if (count($materialIds) > 0) {
+                DB::table('classroom_material_chunks')->whereIn('material_id', $materialIds)->delete();
+                ClassroomMaterial::query()->whereIn('id', $materialIds)->delete();
+            }
+
+            // 4. Delete custom problems belonging strictly to this classroom (never public catalog problems)
+            Problem::query()
+                ->where('classroom_id', $classroom->id)
+                ->where('is_public', false)
+                ->delete();
+
+            // 5. Delete the classroom itself
+            $classroom->delete();
+        });
+
+        return response()->json([
+            'message' => 'Clasa și datele asociate (teme, probleme custom, materiale) au fost șterse.',
         ]);
     }
 }

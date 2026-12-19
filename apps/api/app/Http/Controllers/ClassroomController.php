@@ -52,27 +52,34 @@ class ClassroomController extends Controller
                     }
                 }
 
-                $solvedLookup = [];
+                /** @var array<string, array<int, \Illuminate\Support\Carbon>> $acceptedTimesByProblem */
+                $acceptedTimesByProblem = [];
                 if (count($allProblemIds) > 0) {
-                    $solvedIds = Submission::query()
+                    $rows = Submission::query()
                         ->where('student_id', $profile->id)
                         ->where('status', 'accepted')
                         ->whereIn('problem_id', array_keys($allProblemIds))
-                        ->distinct()
-                        ->pluck('problem_id')
-                        ->all();
+                        ->orderBy('created_at')
+                        ->get(['problem_id', 'created_at']);
 
-                    foreach ($solvedIds as $pid) {
-                        $solvedLookup[$pid] = true;
+                    foreach ($rows as $row) {
+                        if ($row->created_at !== null) {
+                            $acceptedTimesByProblem[$row->problem_id][] = $row->created_at;
+                        }
                     }
                 }
 
                 foreach ($assignments as $a) {
                     $totalProblems = $a->problems->count();
+                    $assignedAt = $a->created_at;
                     $solvedCount = 0;
                     foreach ($a->problems as $p) {
-                        if (isset($solvedLookup[$p->id])) {
-                            $solvedCount++;
+                        $timestamps = $acceptedTimesByProblem[$p->id] ?? [];
+                        foreach ($timestamps as $ts) {
+                            if ($assignedAt === null || $ts->gte($assignedAt)) {
+                                $solvedCount++;
+                                break;
+                            }
                         }
                     }
 

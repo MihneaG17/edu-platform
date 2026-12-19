@@ -483,6 +483,135 @@ class Chapter1ApiTest extends TestCase
             ->assertNotFound();
     }
 
+    public function test_assignment_marks_students_who_complete_after_due_date_as_late(): void
+    {
+        $secondStudentId = (string) Str::uuid();
+        $thirdStudentId = (string) Str::uuid();
+        DB::table('profiles')->insert([
+            [
+                'id' => $secondStudentId,
+                'first_name' => 'Elev',
+                'last_name' => 'Intarziat',
+                'email' => 'late@test.ro',
+                'role' => 'student',
+                'created_at' => now(),
+            ],
+            [
+                'id' => $thirdStudentId,
+                'first_name' => 'Elev',
+                'last_name' => 'Anterior',
+                'email' => 'old@test.ro',
+                'role' => 'student',
+                'created_at' => now(),
+            ],
+        ]);
+        $this->classroom->students()->attach([$secondStudentId, $thirdStudentId]);
+
+        $teacherToken = $this->makeJwt($this->teacherId);
+        $onTimeToken = $this->makeJwt($this->studentId);
+        $lateToken = $this->makeJwt($secondStudentId);
+        $oldOnlyToken = $this->makeJwt($thirdStudentId);
+
+        $dueDate = now()->subDay();
+
+        $assignmentRes = $this->withToken($teacherToken)
+            ->postJson("/api/classrooms/{$this->classroom->id}/assignments", [
+                'title' => 'Tema cu deadline depășit',
+                'due_date' => $dueDate->toIso8601String(),
+                'problem_ids' => [$this->publicProblem->id],
+            ])
+            ->assertCreated();
+        $assignmentId = (string) $assignmentRes->json('assignment.id');
+
+        // Backdate assignment creation to 3 days ago
+        DB::table('assignments')
+            ->where('id', $assignmentId)
+            ->update(['created_at' => now()->subDays(3)]);
+
+        // Student 3 solved the public problem 5 days ago (BEFORE assignment was created) -> must NOT count!
+        DB::table('submissions')->insert([
+            'id' => (string) Str::uuid(),
+            'problem_id' => $this->publicProblem->id,
+            'student_id' => $thirdStudentId,
+            'source_code' => 'print(5)',
+            'coding_language' => 'python',
+            'status' => 'accepted',
+            'score' => 100,
+            'created_at' => now()->subDays(5),
+        ]);
+
+        // Student 1 solved 2 days ago (AFTER assignment created & BEFORE due_date -> on time)
+        DB::table('submissions')->insert([
+            'id' => (string) Str::uuid(),
+            'problem_id' => $this->publicProblem->id,
+            'student_id' => $this->studentId,
+            'source_code' => 'print(5)',
+            'coding_language' => 'python',
+            'status' => 'accepted',
+            'score' => 100,
+            'created_at' => now()->subDays(2),
+        ]);
+
+        // Student 2 solved today (AFTER due_date -> late)
+        DB::table('submissions')->insert([
+            'id' => (string) Str::uuid(),
+            'problem_id' => $this->publicProblem->id,
+            'student_id' => $secondStudentId,
+            'source_code' => 'print(5)',
+            'coding_language' => 'python',
+            'status' => 'accepted',
+            'score' => 100,
+            'created_at' => now(),
+        ]);
+
+        // Teacher sees 2 completed (Student 1 on-time, Student 2 late) and Student 3 NOT completed
+        $teacherRes = $this->withToken($teacherToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/assignments")
+            ->assertOk()
+            ->assertJsonPath('assignments.0.completed_students_count', 2)
+            ->assertJsonPath('assignments.0.late_completed_students_count', 1);
+
+        $progressById = [];
+        foreach ($teacherRes->json('assignments.0.students_progress') as $item) {
+            $progressById[$item['id']] = $item;
+        }
+        $this->assertTrue($progressById[$this->studentId]['completed']);
+        $this->assertFalse($progressById[$this->studentId]['submitted_late']);
+        $this->assertTrue($progressById[$secondStudentId]['completed']);
+        $this->assertTrue($progressById[$secondStudentId]['submitted_late']);
+        $this->assertFalse($progressById[$thirdStudentId]['completed']);
+        $this->assertSame(0, $progressById[$thirdStudentId]['solved_count']);
+
+        // Student 1 sees on-time completion
+        $this->withToken($onTimeToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/assignments")
+            ->assertOk()
+            ->assertJsonPath('assignments.0.viewer_solved_count', 1)
+            ->assertJsonPath('assignments.0.viewer_submitted_late', false)
+            ->assertJsonPath('assignments.0.problems.0.solved_late', false);
+
+        // Student 2 sees late completion
+        $this->withToken($lateToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/assignments")
+            ->assertOk()
+            ->assertJsonPath('assignments.0.viewer_solved_count', 1)
+            ->assertJsonPath('assignments.0.viewer_submitted_late', true)
+            ->assertJsonPath('assignments.0.problems.0.solved_late', true);
+
+        // Student 3 (who only solved before the assignment existed) still sees 0/1 solved & 1 unread notification
+        $this->withToken($oldOnlyToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/assignments")
+            ->assertOk()
+            ->assertJsonPath('assignments.0.viewer_solved_count', 0)
+            ->assertJsonPath('assignments.0.problems.0.solved', false);
+
+        $this->withToken($oldOnlyToken)
+            ->getJson('/api/notifications')
+            ->assertOk()
+            ->assertJsonPath('unread_count', 1)
+            ->assertJsonPath('notifications.0.is_completed', false);
+    }
+
     private function buildMinimalPdf(string $text): string
     {
         $escaped = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $text);

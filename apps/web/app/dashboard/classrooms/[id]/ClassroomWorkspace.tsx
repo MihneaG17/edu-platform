@@ -38,8 +38,8 @@ export default function ClassroomWorkspace({
   classroomId,
   isTeacher,
   problems,
-  students,
-  assignments,
+  students: initialStudents,
+  assignments: initialAssignments,
   materials: initialMaterials,
   catalogProblems,
 }: ClassroomWorkspaceProps) {
@@ -47,6 +47,17 @@ export default function ClassroomWorkspace({
   const [activeTab, setActiveTab] = useState<'work' | 'materials' | 'students'>('work')
   const [toast, setToast] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const [students, setStudents] = useState<StudentSummary[]>(initialStudents)
+  const [assignments, setAssignments] = useState<AssignmentRecord[]>(initialAssignments)
+
+  useEffect(() => {
+    setStudents(initialStudents)
+  }, [initialStudents])
+
+  useEffect(() => {
+    setAssignments(initialAssignments)
+  }, [initialAssignments])
 
   // Problem CRUD state
   const [showCreateProblem, setShowCreateProblem] = useState(false)
@@ -205,6 +216,7 @@ export default function ClassroomWorkspace({
       return
     }
 
+    setAssignments(res.assignments)
     setAssignTitle('')
     setAssignDesc('')
     setAssignDue('')
@@ -237,13 +249,15 @@ export default function ClassroomWorkspace({
     }
 
     if (pendingDelete.type === 'assignment') {
-      const res = await deleteAssignmentAction(classroomId, pendingDelete.id)
+      const assignmentId = pendingDelete.id
+      const res = await deleteAssignmentAction(classroomId, assignmentId)
       setIsDeleting(false)
       setPendingDelete(null)
       if (!res.ok) {
         setError(res.error)
         return
       }
+      setAssignments((prev) => prev.filter((a) => a.id !== assignmentId))
       showSuccessToast('Tema a fost ștearsă.')
       router.refresh()
       return
@@ -258,6 +272,7 @@ export default function ClassroomWorkspace({
         setError(res.error)
         return
       }
+      setStudents((prev) => prev.filter((s) => s.id !== studentId))
       setSelectedStudentIds((prev) => prev.filter((id) => id !== studentId))
       showSuccessToast('Elevul a fost exclus din clasă.')
       router.refresh()
@@ -796,9 +811,26 @@ export default function ClassroomWorkspace({
                             </button>
                           </>
                         ) : (
-                          <span className="rounded-lg bg-zinc-100 px-2.5 py-1 font-semibold text-zinc-700">
-                            {a.viewer_solved_count}/{a.total_problems} rezolvate
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {a.total_problems > 0 && a.viewer_solved_count >= a.total_problems && (
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  a.viewer_submitted_late
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {a.viewer_submitted_late
+                                  ? 'Predată cu întârziere'
+                                  : a.due_date
+                                    ? 'Predată la timp'
+                                    : 'Finalizată'}
+                              </span>
+                            )}
+                            <span className="rounded-lg bg-zinc-100 px-2.5 py-1 font-semibold text-zinc-700">
+                              {a.viewer_solved_count}/{a.total_problems} rezolvate
+                            </span>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -809,9 +841,11 @@ export default function ClassroomWorkspace({
                           key={p.id}
                           href={`/dashboard/problems/${p.id}`}
                           className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                            p.solved
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
-                              : 'border-zinc-200 bg-zinc-50 text-zinc-800 hover:border-zinc-400 hover:bg-white'
+                            p.solved && p.solved_late
+                              ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                              : p.solved
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                                : 'border-zinc-200 bg-zinc-50 text-zinc-800 hover:border-zinc-400 hover:bg-white'
                           }`}
                         >
                           <span>{p.name}</span>
@@ -820,7 +854,15 @@ export default function ClassroomWorkspace({
                               Catalog
                             </span>
                           )}
-                          {p.solved && <span className="font-bold text-emerald-700">✓</span>}
+                          {p.solved && (
+                            <span
+                              className={`font-bold ${
+                                p.solved_late ? 'text-amber-700' : 'text-emerald-700'
+                              }`}
+                            >
+                              {p.solved_late ? '✓ întârziere' : '✓'}
+                            </span>
+                          )}
                         </Link>
                       ))}
                     </div>
@@ -828,13 +870,19 @@ export default function ClassroomWorkspace({
                     {/* Progres individual per elev (Profesor) */}
                     {isTeacher && expandedAssignmentIds.includes(a.id) && (
                       <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50/70 p-4">
-                        <div className="mb-2.5 flex items-center justify-between">
+                        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                           <p className="text-xs font-semibold text-zinc-900">
                             Status individual elevi ({a.students_progress?.length ?? 0})
                           </p>
                           <span className="text-[11px] text-zinc-500">
-                            {a.completed_students_count} finalizate •{' '}
-                            {Math.max(0, a.students_count - a.completed_students_count)} în așteptare
+                            {a.completed_students_count} finalizate
+                            {(a.late_completed_students_count ?? 0) > 0 && (
+                              <span className="font-semibold text-amber-700">
+                                {' '}
+                                ({a.late_completed_students_count} cu întârziere)
+                              </span>
+                            )}{' '}
+                            • {Math.max(0, a.students_count - a.completed_students_count)} în așteptare
                           </span>
                         </div>
 
@@ -844,70 +892,92 @@ export default function ClassroomWorkspace({
                           </p>
                         ) : (
                           <ul className="divide-y divide-zinc-200/70 rounded-lg border border-zinc-200 bg-white">
-                            {a.students_progress.map((st) => (
-                              <li
-                                key={st.id}
-                                className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-                              >
-                                <div className="flex min-w-0 items-center gap-2.5">
-                                  <span
-                                    className={`h-2 w-2 shrink-0 rounded-full ${
-                                      st.completed
-                                        ? 'bg-emerald-500'
-                                        : st.solved_count > 0
+                            {a.students_progress.map((st) => {
+                              const isCompletedLate = st.completed && Boolean(st.submitted_late)
+                              return (
+                                <li
+                                  key={st.id}
+                                  className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                                >
+                                  <div className="flex min-w-0 items-center gap-2.5">
+                                    <span
+                                      className={`h-2 w-2 shrink-0 rounded-full ${
+                                        isCompletedLate
                                           ? 'bg-amber-500'
-                                          : 'bg-zinc-300'
-                                    }`}
-                                  />
-                                  <div className="min-w-0">
-                                    <p className="truncate font-semibold text-zinc-900">
-                                      {formatStudentLabel(st)}
-                                    </p>
-                                    {st.email && (
-                                      <p className="truncate text-[11px] text-zinc-400">
-                                        {st.email}
+                                          : st.completed
+                                            ? 'bg-emerald-500'
+                                            : st.solved_count > 0
+                                              ? 'bg-amber-400'
+                                              : 'bg-zinc-300'
+                                      }`}
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="truncate font-semibold text-zinc-900">
+                                        {formatStudentLabel(st)}
                                       </p>
-                                    )}
+                                      {st.email && (
+                                        <p className="truncate text-[11px] text-zinc-400">
+                                          {st.email}
+                                        </p>
+                                      )}
+                                    </div>
                                   </div>
-                                </div>
 
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {a.problems.map((p) => {
-                                    const solved = st.solved_problem_ids.includes(p.id)
-                                    return (
-                                      <span
-                                        key={p.id}
-                                        title={`${p.name}: ${solved ? 'Rezolvată' : 'Nerezolvată'}`}
-                                        className={`max-w-[140px] truncate rounded-md border px-2 py-0.5 text-[10px] font-medium ${
-                                          solved
-                                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                            : 'border-zinc-200 bg-zinc-50 text-zinc-400'
-                                        }`}
-                                      >
-                                        {solved ? '✓ ' : '○ '}
-                                        {p.name}
-                                      </span>
-                                    )
-                                  })}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {a.problems.map((p) => {
+                                      const solved = st.solved_problem_ids.includes(p.id)
+                                      const solvedLate = (st.late_problem_ids ?? []).includes(p.id)
+                                      return (
+                                        <span
+                                          key={p.id}
+                                          title={`${p.name}: ${
+                                            solved
+                                              ? solvedLate
+                                                ? 'Rezolvată după termen'
+                                                : 'Rezolvată la timp'
+                                              : 'Nerezolvată'
+                                          }`}
+                                          className={`max-w-[140px] truncate rounded-md border px-2 py-0.5 text-[10px] font-medium ${
+                                            solved && solvedLate
+                                              ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                              : solved
+                                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                                : 'border-zinc-200 bg-zinc-50 text-zinc-400'
+                                          }`}
+                                        >
+                                          {solved ? '✓ ' : '○ '}
+                                          {p.name}
+                                        </span>
+                                      )
+                                    })}
 
-                                  <span
-                                    className={`ml-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                                      st.completed
-                                        ? 'bg-emerald-100 text-emerald-800'
-                                        : st.solved_count > 0
+                                    <span
+                                      className={`ml-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                        isCompletedLate
                                           ? 'bg-amber-100 text-amber-800'
-                                          : 'bg-zinc-100 text-zinc-600'
-                                    }`}
-                                  >
-                                    {st.completed
-                                      ? `Finalizată (${st.solved_count}/${st.total_problems})`
-                                      : st.solved_count > 0
-                                        ? `În lucru (${st.solved_count}/${st.total_problems})`
-                                        : `Neîncepută (0/${st.total_problems})`}
-                                  </span>
-                                </div>
-                              </li>
-                            ))}
+                                          : st.completed
+                                            ? 'bg-emerald-100 text-emerald-800'
+                                            : st.solved_count > 0
+                                              ? 'bg-amber-100 text-amber-800'
+                                              : 'bg-zinc-100 text-zinc-600'
+                                      }`}
+                                    >
+                                      {isCompletedLate
+                                        ? `Finalizată cu întârziere (${st.solved_count}/${st.total_problems})`
+                                        : st.completed
+                                          ? a.due_date
+                                            ? `Finalizată la timp (${st.solved_count}/${st.total_problems})`
+                                            : `Finalizată (${st.solved_count}/${st.total_problems})`
+                                          : st.solved_count > 0
+                                            ? st.submitted_late
+                                              ? `În lucru • întârziere (${st.solved_count}/${st.total_problems})`
+                                              : `În lucru (${st.solved_count}/${st.total_problems})`
+                                            : `Neîncepută (0/${st.total_problems})`}
+                                    </span>
+                                  </div>
+                                </li>
+                              )
+                            })}
                           </ul>
                         )}
                       </div>

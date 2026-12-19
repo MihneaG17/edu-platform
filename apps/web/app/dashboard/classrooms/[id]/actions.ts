@@ -43,7 +43,10 @@ export type AssignmentRecord = {
     solved_count: number
     total_problems: number
     completed: boolean
+    submitted_late?: boolean
+    completed_at?: string | null
     solved_problem_ids: string[]
+    late_problem_ids?: string[]
   }>
   problems: Array<{
     id: string
@@ -52,10 +55,14 @@ export type AssignmentRecord = {
     is_public: boolean
     concept_tags: string[]
     solved: boolean
+    solved_late?: boolean
   }>
   total_problems: number
   viewer_solved_count: number
+  viewer_submitted_late?: boolean
+  viewer_completed_at?: string | null
   completed_students_count: number
+  late_completed_students_count?: number
   students_count: number
 }
 
@@ -142,14 +149,17 @@ export async function createAssignmentAction(
     assign_to_all: boolean
     student_ids: string[]
   }
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; assignments: AssignmentRecord[] } | { ok: false; error: string }> {
   try {
     await fetchLaravelApi(`/api/classrooms/${classroomId}/assignments`, {
       method: 'POST',
       body: JSON.stringify(payload),
     })
+    const fresh = await fetchLaravelApi<{ assignments: AssignmentRecord[] }>(
+      `/api/classrooms/${classroomId}/assignments`
+    )
     revalidatePath(`/dashboard/classrooms/${classroomId}`)
-    return { ok: true }
+    return { ok: true, assignments: fresh.assignments }
   } catch (error) {
     return { ok: false, error: parseApiError(error, 'Nu s-a putut crea tema.') }
   }

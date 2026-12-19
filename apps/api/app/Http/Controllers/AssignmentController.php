@@ -57,8 +57,10 @@ class AssignmentController extends Controller
         }
         $problemIds = array_keys($allProblemIds);
 
-        $solvedByCurrentUser = [];
-        $solvedByStudentMap = [];
+        /** @var array<string, array<int, \Illuminate\Support\Carbon>> $acceptedTimesByCurrentUser */
+        $acceptedTimesByCurrentUser = [];
+        /** @var array<string, array<string, array<int, \Illuminate\Support\Carbon>>> $acceptedTimesByStudentMap */
+        $acceptedTimesByStudentMap = [];
         $allClassroomStudents = [];
 
         if ($profile->role === 'teacher') {
@@ -82,10 +84,13 @@ class AssignmentController extends Controller
                     ->whereIn('problem_id', $problemIds)
                     ->whereIn('student_id', $allClassroomStudentIds)
                     ->where('status', 'accepted')
-                    ->get(['student_id', 'problem_id']);
+                    ->orderBy('created_at')
+                    ->get(['student_id', 'problem_id', 'created_at']);
 
                 foreach ($rows as $row) {
-                    $solvedByStudentMap[$row->student_id][$row->problem_id] = true;
+                    if ($row->created_at !== null) {
+                        $acceptedTimesByStudentMap[$row->student_id][$row->problem_id][] = $row->created_at;
+                    }
                 }
             }
         } elseif (count($problemIds) > 0) {
@@ -93,27 +98,58 @@ class AssignmentController extends Controller
                 ->whereIn('problem_id', $problemIds)
                 ->where('student_id', $profile->id)
                 ->where('status', 'accepted')
-                ->pluck('problem_id')
-                ->all();
+                ->orderBy('created_at')
+                ->get(['problem_id', 'created_at']);
 
-            foreach ($rows as $pid) {
-                $solvedByCurrentUser[$pid] = true;
+            foreach ($rows as $row) {
+                if ($row->created_at !== null) {
+                    $acceptedTimesByCurrentUser[$row->problem_id][] = $row->created_at;
+                }
             }
         }
+
+        $findFirstAcceptedSince = static function (array $timestamps, ?\Illuminate\Support\Carbon $since): ?\Illuminate\Support\Carbon {
+            foreach ($timestamps as $ts) {
+                if ($since === null || $ts->gte($since)) {
+                    return $ts;
+                }
+            }
+
+            return null;
+        };
 
         $formatted = [];
         foreach ($assignments as $assignment) {
             $totalProblems = $assignment->problems->count();
-            $isOverdue = $assignment->due_date !== null && $assignment->due_date->isPast();
+            $assignedAt = $assignment->created_at;
+            $dueDate = $assignment->due_date;
+            $isOverdue = $dueDate !== null && $dueDate->isPast();
             $assignToAll = (bool) ($assignment->assign_to_all ?? true);
 
             $problemsList = [];
             $viewerSolvedCount = 0;
+            $viewerHasLateProblem = false;
+            /** @var \Illuminate\Support\Carbon|null $viewerLatestFirstAcceptedAt */
+            $viewerLatestFirstAcceptedAt = null;
+
             foreach ($assignment->problems as $p) {
-                $isSolved = isset($solvedByCurrentUser[$p->id]);
+                $firstAcceptedAt = $findFirstAcceptedSince(
+                    $acceptedTimesByCurrentUser[$p->id] ?? [],
+                    $assignedAt
+                );
+                $isSolved = $firstAcceptedAt !== null;
+                $solvedLate = $isSolved && $dueDate !== null && $firstAcceptedAt->gt($dueDate);
+
                 if ($isSolved) {
                     $viewerSolvedCount++;
+                    if ($solvedLate) {
+                        $viewerHasLateProblem = true;
+                    }
+                    if ($viewerLatestFirstAcceptedAt === null || $firstAcceptedAt->gt($viewerLatestFirstAcceptedAt)) {
+                        $viewerLatestFirstAcceptedAt = $firstAcceptedAt;
+                    }
                 }
+
                 $problemsList[] = [
                     'id' => $p->id,
                     'name' => $p->name,
@@ -121,8 +157,17 @@ class AssignmentController extends Controller
                     'is_public' => (bool) $p->is_public,
                     'concept_tags' => $p->concept_tags ?? [],
                     'solved' => $isSolved,
+                    'solved_late' => $solvedLate,
                 ];
             }
+
+            $viewerCompleted = $totalProblems > 0 && $viewerSolvedCount >= $totalProblems;
+            $viewerCompletedAt = $viewerCompleted ? $viewerLatestFirstAcceptedAt : null;
+            $viewerSubmittedLate = $dueDate !== null && (
+                $viewerCompleted
+                    ? ($viewerCompletedAt !== null && $viewerCompletedAt->gt($dueDate))
+                    : $viewerHasLateProblem
+            );
 
             $assignedStudentsList = [];
             $targetStudents = $allClassroomStudents;
@@ -141,21 +186,46 @@ class AssignmentController extends Controller
             }
 
             $completedStudentsCount = 0;
+            $lateCompletedStudentsCount = 0;
             $studentsProgress = [];
             if ($profile->role === 'teacher') {
                 foreach ($targetStudents as $sid => $stuInfo) {
-                    $solvedMap = $solvedByStudentMap[$sid] ?? [];
+                    $studentSubsByProblem = $acceptedTimesByStudentMap[$sid] ?? [];
                     $solvedProblemIds = [];
+                    $lateProblemIds = [];
+                    /** @var \Illuminate\Support\Carbon|null $latestFirstAcceptedAt */
+                    $latestFirstAcceptedAt = null;
+
                     foreach ($assignment->problems as $p) {
-                        if (isset($solvedMap[$p->id])) {
+                        $acceptedAt = $findFirstAcceptedSince(
+                            $studentSubsByProblem[$p->id] ?? [],
+                            $assignedAt
+                        );
+                        if ($acceptedAt !== null) {
                             $solvedProblemIds[] = $p->id;
+                            if ($dueDate !== null && $acceptedAt->gt($dueDate)) {
+                                $lateProblemIds[] = $p->id;
+                            }
+                            if ($latestFirstAcceptedAt === null || $acceptedAt->gt($latestFirstAcceptedAt)) {
+                                $latestFirstAcceptedAt = $acceptedAt;
+                            }
                         }
                     }
 
                     $solvedForStudent = count($solvedProblemIds);
                     $completed = $totalProblems > 0 && $solvedForStudent >= $totalProblems;
+                    $completedAt = $completed ? $latestFirstAcceptedAt : null;
+                    $submittedLate = $dueDate !== null && (
+                        $completed
+                            ? ($completedAt !== null && $completedAt->gt($dueDate))
+                            : count($lateProblemIds) > 0
+                    );
+
                     if ($completed) {
                         $completedStudentsCount++;
+                        if ($submittedLate) {
+                            $lateCompletedStudentsCount++;
+                        }
                     }
 
                     $studentsProgress[] = [
@@ -166,13 +236,19 @@ class AssignmentController extends Controller
                         'solved_count' => $solvedForStudent,
                         'total_problems' => $totalProblems,
                         'completed' => $completed,
+                        'submitted_late' => $submittedLate,
+                        'completed_at' => $completedAt?->toIso8601String(),
                         'solved_problem_ids' => $solvedProblemIds,
+                        'late_problem_ids' => $lateProblemIds,
                     ];
                 }
 
                 usort($studentsProgress, function (array $a, array $b): int {
                     if ($a['completed'] !== $b['completed']) {
                         return $a['completed'] ? -1 : 1;
+                    }
+                    if ($a['completed'] && $a['submitted_late'] !== $b['submitted_late']) {
+                        return $a['submitted_late'] ? 1 : -1;
                     }
                     if ($a['solved_count'] !== $b['solved_count']) {
                         return $b['solved_count'] <=> $a['solved_count'];
@@ -189,7 +265,7 @@ class AssignmentController extends Controller
                 'classroom_id' => $assignment->classroom_id,
                 'title' => $assignment->title,
                 'description' => $assignment->description,
-                'due_date' => $assignment->due_date?->toIso8601String(),
+                'due_date' => $dueDate?->toIso8601String(),
                 'is_overdue' => $isOverdue,
                 'created_at' => $assignment->created_at?->toIso8601String(),
                 'assign_to_all' => $assignToAll,
@@ -198,7 +274,10 @@ class AssignmentController extends Controller
                 'problems' => $problemsList,
                 'total_problems' => $totalProblems,
                 'viewer_solved_count' => $viewerSolvedCount,
+                'viewer_submitted_late' => $viewerSubmittedLate,
+                'viewer_completed_at' => $viewerCompletedAt?->toIso8601String(),
                 'completed_students_count' => $completedStudentsCount,
+                'late_completed_students_count' => $lateCompletedStudentsCount,
                 'students_count' => count($targetStudents),
             ];
         }

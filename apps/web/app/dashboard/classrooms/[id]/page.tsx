@@ -15,6 +15,11 @@ type ClassroomDetail = {
     id: string
     name: string
     invite_code: string
+    teacher?: {
+        id: string
+        first_name: string | null
+        last_name: string | null
+    } | null
     problems: EditableProblem[]
     students?: StudentSummary[]
 }
@@ -52,6 +57,10 @@ export default async function ClassroomDetailPage(props: {
 
     const isTeacher = classroomRes.viewer_role === 'teacher'
     const classroom = classroomRes.classroom
+    const teacherName = [classroom.teacher?.first_name, classroom.teacher?.last_name]
+        .filter(Boolean)
+        .join(' ')
+        .trim()
 
     let catalogProblems: CatalogProblemOption[] = []
     if (isTeacher) {
@@ -69,7 +78,14 @@ export default async function ClassroomDetailPage(props: {
                         <Link href="/dashboard" className="text-sm font-medium text-zinc-500 hover:text-black">
                             ← Înapoi la Dashboard
                         </Link>
-                        <h1 className="text-lg font-bold">{classroom.name}</h1>
+                        <div>
+                            <h1 className="text-lg font-bold leading-tight">{classroom.name}</h1>
+                            {teacherName && (
+                                <p className="text-xs text-zinc-500">
+                                    Profesor: <span className="font-medium text-zinc-700">{teacherName}</span>
+                                </p>
+                            )}
+                        </div>
                     </div>
 
                     {isTeacher && (

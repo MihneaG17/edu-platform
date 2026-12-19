@@ -33,12 +33,43 @@ export type ProblemStat = {
   id: string
   name: string
   difficulty: 'easy' | 'medium' | 'hard'
+  is_public?: boolean
   max_score: number
   attempted_students_count: number
   solved_students_count: number
   pass_rate: number
   avg_attempts: number
   avg_duration_sec: number | null
+  top_weaknesses: string[]
+}
+
+export type AssignmentOption = {
+  id: string
+  title: string
+  due_date: string | null
+  is_overdue: boolean
+  assign_to_all: boolean
+  problems_count: number
+  target_students_count: number
+}
+
+export type AssignmentAnalyticsStat = {
+  id: string
+  title: string
+  description: string | null
+  due_date: string | null
+  is_overdue: boolean
+  assign_to_all: boolean
+  problems_count: number
+  target_students_count: number
+  on_time_count: number
+  late_count: number
+  in_progress_count: number
+  not_started_count: number
+  completed_count: number
+  completion_rate: number
+  avg_score: number
+  total_submissions: number
   top_weaknesses: string[]
 }
 
@@ -64,6 +95,7 @@ export type MatrixCell = {
   latest_submission_id: string | null
   has_analysis: boolean
   analysis_status: 'pending' | 'completed' | 'failed' | null
+  submitted_late?: boolean
 }
 
 export type MatrixRow = {
@@ -76,6 +108,7 @@ export type MatrixRow = {
   attempted_count: number
   solved_count: number
   avg_score: number | null
+  assignment_status?: 'on_time' | 'late' | 'in_progress' | 'not_started' | null
   cells: MatrixCell[]
 }
 
@@ -85,6 +118,11 @@ export type ClassroomAnalyticsPayload = {
     name: string
     invite_code: string
   }
+  scope: 'all' | 'assignment' | 'custom'
+  selected_assignment: AssignmentAnalyticsStat | null
+  assignments: AssignmentOption[]
+  assignment_stats: AssignmentAnalyticsStat[]
+  custom_problems_count: number
   kpis: ClassroomAnalyticsKpis
   top_weaknesses: WeaknessStat[]
   error_distribution: ErrorDistributionItem[]
@@ -95,6 +133,7 @@ export type ClassroomAnalyticsPayload = {
       id: string
       name: string
       difficulty: 'easy' | 'medium' | 'hard'
+      is_public?: boolean
       max_score: number
     }>
     rows: MatrixRow[]
@@ -209,6 +248,29 @@ export type StudentReportPayload = {
     recommended_focus: string | null
     created_at: string
   }>
+}
+
+export async function getClassroomAnalytics(
+  classroomId: string,
+  filter?: { assignmentId?: string; scope?: 'all' | 'custom' }
+): Promise<{ ok: true; data: ClassroomAnalyticsPayload } | { ok: false; error: string }> {
+  try {
+    const params = new URLSearchParams()
+    if (filter?.assignmentId) {
+      params.set('assignment_id', filter.assignmentId)
+    } else if (filter?.scope === 'custom') {
+      params.set('scope', 'custom')
+    }
+    const qs = params.toString()
+    const path = `/api/classrooms/${classroomId}/analytics${qs ? `?${qs}` : ''}`
+    const data = await fetchLaravelApi<ClassroomAnalyticsPayload>(path)
+    return { ok: true, data }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Nu s-au putut încărca statisticile clasei.',
+    }
+  }
 }
 
 export async function getSubmissionAnalysis(

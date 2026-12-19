@@ -6,17 +6,30 @@ import type { ClassroomAnalyticsPayload } from './actions'
 
 export default async function ClassroomAnalyticsPage(props: {
   params: Promise<{ id: string }>
+  searchParams: Promise<{ assignment_id?: string; scope?: string }>
 }) {
-  const [{ id }, user] = await Promise.all([props.params, getAuthUser()])
+  const [{ id }, searchParams, user] = await Promise.all([
+    props.params,
+    props.searchParams,
+    getAuthUser(),
+  ])
 
   if (!user) {
     redirect('/login')
   }
 
+  const query = new URLSearchParams()
+  if (searchParams.assignment_id) {
+    query.set('assignment_id', searchParams.assignment_id)
+  } else if (searchParams.scope === 'custom') {
+    query.set('scope', 'custom')
+  }
+  const qs = query.toString()
+
   let analytics: ClassroomAnalyticsPayload | null = null
   try {
     analytics = await fetchLaravelApi<ClassroomAnalyticsPayload>(
-      `/api/classrooms/${id}/analytics`
+      `/api/classrooms/${id}/analytics${qs ? `?${qs}` : ''}`
     )
   } catch {
     redirect(

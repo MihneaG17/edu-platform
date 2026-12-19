@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\AiSessionAnalysis;
+use App\Models\Assignment;
 use App\Models\Classroom;
 use App\Models\Problem;
 use App\Models\Submission;
@@ -127,6 +128,142 @@ class AnalyticsApiTest extends TestCase
             ->assertForbidden();
     }
 
+    public function test_analytics_includes_assigned_catalog_problems_and_supports_assignment_filtering(): void
+    {
+        // Create a public catalog problem (classroom_id = null, is_public = true)
+        $catalogProblem = Problem::query()->create([
+            'classroom_id' => null,
+            'is_public' => true,
+            'name' => 'Palindrom din Catalog',
+            'description' => 'Verifică dacă numărul este palindrom.',
+            'difficulty' => 'easy',
+            'concept_tags' => ['bucle'],
+        ]);
+        $catalogProblem->testCases()->create([
+            'input_data' => '121',
+            'expected_output' => 'DA',
+            'is_hidden' => false,
+            'points_weight' => 100,
+        ]);
+
+        // Create an assignment 3 days ago with deadline 1 day ago containing the catalog problem
+        $assignment = Assignment::query()->create([
+            'classroom_id' => $this->classroom->id,
+            'title' => 'Tema Catalog #1',
+            'due_date' => now()->subDay(),
+            'assign_to_all' => true,
+        ]);
+        DB::table('assignments')
+            ->where('id', $assignment->id)
+            ->update(['created_at' => now()->subDays(3)]);
+        $assignment->problems()->attach($catalogProblem->id, ['order_index' => 0]);
+
+        // Pre-assignment submission (5 days ago) by Student 1 -> must NOT be counted
+        DB::table('submissions')->insert([
+            'id' => (string) Str::uuid(),
+            'problem_id' => $catalogProblem->id,
+            'student_id' => $this->studentOneId,
+            'source_code' => 'old code',
+            'coding_language' => 'cpp',
+            'status' => 'wrong_answer',
+            'score' => 0,
+            'created_at' => now()->subDays(5),
+        ]);
+
+        // Student 1 solved on time (2 days ago) with AI analysis
+        $onTimeSubId = (string) Str::uuid();
+        DB::table('submissions')->insert([
+            'id' => $onTimeSubId,
+            'problem_id' => $catalogProblem->id,
+            'student_id' => $this->studentOneId,
+            'source_code' => 'int main() { return 0; }',
+            'coding_language' => 'cpp',
+            'status' => 'accepted',
+            'score' => 100,
+            'created_at' => now()->subDays(2),
+        ]);
+
+        // Student 2 solved late (today) with AI analysis
+        $lateSubId = (string) Str::uuid();
+        DB::table('submissions')->insert([
+            'id' => $lateSubId,
+            'problem_id' => $catalogProblem->id,
+            'student_id' => $this->studentTwoId,
+            'source_code' => 'int main() { return 0; }',
+            'coding_language' => 'cpp',
+            'status' => 'accepted',
+            'score' => 100,
+            'created_at' => now(),
+        ]);
+
+        AiSessionAnalysis::query()->create([
+            'submission_id' => $lateSubId,
+            'status' => 'completed',
+            'teacher_summary' => 'A rezolvat după termen cu o mică ezitare pe oglindit.',
+            'weaknesses' => ['bucle_infinite'],
+            'independence_level' => 'medium',
+            'self_correction_observed' => true,
+            'error_pattern' => 'logic_edge_cases',
+            'recommended_focus' => 'Recapitulare condiții de oprire while.',
+        ]);
+
+        $ownerToken = $this->makeJwt($this->ownerTeacherId);
+        $otherToken = $this->makeJwt($this->otherTeacherId);
+
+        // 1. All-classroom analytics includes the catalog problem (now 3 problems total) + assignment_stats
+        $allRes = $this->withToken($ownerToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/analytics")
+            ->assertOk()
+            ->assertJsonPath('scope', 'all')
+            ->assertJsonPath('kpis.problems_count', 3)
+            ->assertJsonCount(1, 'assignment_stats')
+            ->assertJsonPath('assignment_stats.0.id', $assignment->id)
+            ->assertJsonPath('assignment_stats.0.on_time_count', 1)
+            ->assertJsonPath('assignment_stats.0.late_count', 1)
+            ->assertJsonPath('assignment_stats.0.completion_rate', 100)
+            ->assertJsonPath('assignment_stats.0.top_weaknesses.0', 'bucle_infinite');
+
+        // 2. Filtering by ?assignment_id scopes KPIs, weaknesses, and matrix strictly to the assignment
+        $scopedRes = $this->withToken($ownerToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/analytics?assignment_id={$assignment->id}")
+            ->assertOk()
+            ->assertJsonPath('scope', 'assignment')
+            ->assertJsonPath('selected_assignment.id', $assignment->id)
+            ->assertJsonPath('kpis.problems_count', 1)
+            ->assertJsonPath('kpis.total_submissions', 2) // pre-assignment submission excluded!
+            ->assertJsonPath('kpis.acceptance_rate', 100)
+            ->assertJsonPath('top_weaknesses.0.weakness', 'bucle_infinite')
+            ->assertJsonCount(1, 'matrix.problems')
+            ->assertJsonPath('matrix.problems.0.is_public', true);
+
+        $rowsByStudent = [];
+        foreach ($scopedRes->json('matrix.rows') as $row) {
+            $rowsByStudent[$row['student']['id']] = $row;
+        }
+        $this->assertSame('on_time', $rowsByStudent[$this->studentOneId]['assignment_status']);
+        $this->assertFalse($rowsByStudent[$this->studentOneId]['cells'][0]['submitted_late']);
+        $this->assertSame('late', $rowsByStudent[$this->studentTwoId]['assignment_status']);
+        $this->assertTrue($rowsByStudent[$this->studentTwoId]['cells'][0]['submitted_late']);
+
+        // 3. Owner teacher can open submissionAnalysis for an assigned public catalog problem; other teacher gets 403
+        $this->withToken($ownerToken)
+            ->getJson("/api/submissions/{$lateSubId}/analysis")
+            ->assertOk()
+            ->assertJsonPath('submission.id', $lateSubId)
+            ->assertJsonPath('problem.id', $catalogProblem->id)
+            ->assertJsonPath('analysis.weaknesses.0', 'bucle_infinite');
+
+        $this->withToken($otherToken)
+            ->getJson("/api/submissions/{$lateSubId}/analysis")
+            ->assertForbidden();
+
+        // 4. Student report also includes the assigned catalog problem
+        $this->withToken($ownerToken)
+            ->getJson("/api/classrooms/{$this->classroom->id}/students/{$this->studentTwoId}/report")
+            ->assertOk()
+            ->assertJsonPath('summary.total_problems', 3);
+    }
+
     private function makeJwt(string $userId): string
     {
         return JWT::encode([
@@ -138,6 +275,9 @@ class AnalyticsApiTest extends TestCase
 
     private function createTestSchema(): void
     {
+        Schema::dropIfExists('assignment_students');
+        Schema::dropIfExists('assignment_problems');
+        Schema::dropIfExists('assignments');
         Schema::dropIfExists('ai_session_analyses');
         Schema::dropIfExists('tutor_messages');
         Schema::dropIfExists('tutor_sessions');
@@ -176,7 +316,8 @@ class AnalyticsApiTest extends TestCase
 
         Schema::create('problems', function (Blueprint $table): void {
             $table->uuid('id')->primary();
-            $table->uuid('classroom_id');
+            $table->uuid('classroom_id')->nullable();
+            $table->boolean('is_public')->default(false);
             $table->string('name');
             $table->text('description');
             $table->string('difficulty');
@@ -184,6 +325,29 @@ class AnalyticsApiTest extends TestCase
             $table->integer('memory_limit_mb')->default(64);
             $table->text('concept_tags')->nullable();
             $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('assignments', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('classroom_id');
+            $table->string('title');
+            $table->text('description')->nullable();
+            $table->timestamp('due_date')->nullable();
+            $table->boolean('assign_to_all')->default(true);
+            $table->timestamp('created_at')->nullable();
+        });
+
+        Schema::create('assignment_problems', function (Blueprint $table): void {
+            $table->uuid('assignment_id');
+            $table->uuid('problem_id');
+            $table->integer('order_index')->default(0);
+            $table->primary(['assignment_id', 'problem_id']);
+        });
+
+        Schema::create('assignment_students', function (Blueprint $table): void {
+            $table->uuid('assignment_id');
+            $table->uuid('student_id');
+            $table->primary(['assignment_id', 'student_id']);
         });
 
         Schema::create('test_cases', function (Blueprint $table): void {

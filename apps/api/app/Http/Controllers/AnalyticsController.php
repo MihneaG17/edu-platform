@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\AiSessionAnalysis;
+use App\Models\Assignment;
 use App\Models\Classroom;
 use App\Models\Problem;
 use App\Models\Profile;
@@ -10,6 +11,7 @@ use App\Models\Submission;
 use App\Models\TutorSession;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -46,29 +48,83 @@ class AnalyticsController extends Controller
             return response()->json(['message' => 'Nu ai acces la analizele acestei clase.'], 403);
         }
 
-        /** @var Collection<int, Profile> $students */
-        $students = $classroom->students
+        /** @var Collection<int, Profile> $allEnrolledStudents */
+        $allEnrolledStudents = $classroom->students
             ->sortBy(fn (Profile $s) => mb_strtolower(trim(($s->last_name ?? '') . ' ' . ($s->first_name ?? '') . ' ' . ($s->email ?? ''))))
             ->values();
 
-        /** @var Collection<int, Problem> $problems */
-        $problems = $classroom->problems->values();
+        $enrolledStudentIdLookup = array_flip($allEnrolledStudents->pluck('id')->all());
 
-        $studentIds = $students->pluck('id')->all();
-        $problemIds = $problems->pluck('id')->all();
-        $studentsCount = count($studentIds);
-        $problemsCount = count($problemIds);
+        /** @var Collection<int, Assignment> $classroomAssignments */
+        $classroomAssignments = Assignment::query()
+            ->with([
+                'problems' => fn ($query) => $query
+                    ->withSum('testCases as max_score', 'points_weight'),
+                'assignedStudents:id',
+            ])
+            ->where('classroom_id', $classroom->id)
+            ->orderByRaw('due_date IS NULL, due_date ASC')
+            ->orderByDesc('created_at')
+            ->get();
 
-        /** @var Collection<int, Submission> $submissions */
-        $submissions = collect();
-        /** @var Collection<int, TutorSession> $tutorSessions */
-        $tutorSessions = collect();
+        // Parse optional scope / assignment_id query filter
+        $requestedAssignmentId = trim((string) $request->query('assignment_id', ''));
+        $requestedScope = trim((string) $request->query('scope', ''));
+        /** @var Assignment|null $selectedAssignment */
+        $selectedAssignment = null;
 
-        if ($studentsCount > 0 && $problemsCount > 0) {
-            $submissions = Submission::query()
+        if ($requestedAssignmentId !== '') {
+            $selectedAssignment = $classroomAssignments->firstWhere('id', $requestedAssignmentId);
+            if (! $selectedAssignment) {
+                return response()->json(['message' => 'Tema selectată nu aparține acestei clase.'], 404);
+            }
+            $scope = 'assignment';
+        } elseif ($requestedScope === 'custom') {
+            $scope = 'custom';
+        } else {
+            $scope = 'all';
+        }
+
+        // Collect the full union of classroom custom problems + all problems used in assignments
+        /** @var array<string, Problem> $allProblemsById */
+        $allProblemsById = [];
+        /** @var array<string, Carbon|null> $allProblemMinCreatedAt */
+        $allProblemMinCreatedAt = [];
+
+        foreach ($classroom->problems as $p) {
+            $allProblemsById[$p->id] = $p;
+            $allProblemMinCreatedAt[$p->id] = null; // Custom classroom problems include all submissions
+        }
+
+        foreach ($classroomAssignments as $assignment) {
+            foreach ($assignment->problems as $p) {
+                if (! isset($allProblemsById[$p->id])) {
+                    $allProblemsById[$p->id] = $p;
+                    $allProblemMinCreatedAt[$p->id] = $assignment->created_at;
+                } elseif (
+                    $allProblemMinCreatedAt[$p->id] !== null
+                    && $assignment->created_at !== null
+                    && $assignment->created_at->lt($allProblemMinCreatedAt[$p->id])
+                ) {
+                    $allProblemMinCreatedAt[$p->id] = $assignment->created_at;
+                }
+            }
+        }
+
+        // Fetch all submissions for the classroom's students across all relevant problems (single query)
+        $allEnrolledStudentIds = $allEnrolledStudents->pluck('id')->all();
+        $allRelevantProblemIds = array_keys($allProblemsById);
+
+        /** @var Collection<int, Submission> $allClassroomSubmissions */
+        $allClassroomSubmissions = collect();
+        /** @var Collection<int, TutorSession> $allClassroomTutorSessions */
+        $allClassroomTutorSessions = collect();
+
+        if (count($allEnrolledStudentIds) > 0 && count($allRelevantProblemIds) > 0) {
+            $allClassroomSubmissions = Submission::query()
                 ->with('analysis')
-                ->whereIn('problem_id', $problemIds)
-                ->whereIn('student_id', $studentIds)
+                ->whereIn('problem_id', $allRelevantProblemIds)
+                ->whereIn('student_id', $allEnrolledStudentIds)
                 ->orderBy('created_at')
                 ->get([
                     'id',
@@ -82,19 +138,127 @@ class AnalyticsController extends Controller
                     'created_at',
                 ]);
 
-            $tutorSessions = TutorSession::query()
-                ->whereIn('problem_id', $problemIds)
-                ->whereIn('student_id', $studentIds)
-                ->get(['id', 'problem_id', 'student_id', 'hints_given_count']);
+            $allClassroomTutorSessions = TutorSession::query()
+                ->whereIn('problem_id', $allRelevantProblemIds)
+                ->whereIn('student_id', $allEnrolledStudentIds)
+                ->get(['id', 'problem_id', 'student_id', 'hints_given_count', 'created_at']);
         }
 
-        // Map problem max scores (fallback to 100 if no test cases configured)
-        /** @var array<string, int> $problemMaxScores */
-        $problemMaxScores = [];
-        foreach ($problems as $problem) {
+        // Map problem max scores across all relevant problems
+        /** @var array<string, int> $allProblemMaxScores */
+        $allProblemMaxScores = [];
+        foreach ($allProblemsById as $pid => $problem) {
             $rawMax = (int) ($problem->getAttribute('max_score') ?? 0);
-            $problemMaxScores[$problem->id] = $rawMax > 0 ? $rawMax : 100;
+            $allProblemMaxScores[$pid] = $rawMax > 0 ? $rawMax : 100;
         }
+
+        // Build per-assignment overview stats + dropdown options
+        $assignmentsList = [];
+        $assignmentStats = [];
+        /** @var array<string, array<string, mixed>> $assignmentStatsById */
+        $assignmentStatsById = [];
+
+        foreach ($classroomAssignments as $assignment) {
+            $targetStudentIds = $this->resolveAssignmentTargetStudentIds(
+                $assignment,
+                $allEnrolledStudentIds,
+                $enrolledStudentIdLookup
+            );
+            $aStat = $this->computeSingleAssignmentStats(
+                assignment: $assignment,
+                targetStudentIds: $targetStudentIds,
+                allSubmissions: $allClassroomSubmissions,
+                problemMaxScores: $allProblemMaxScores
+            );
+
+            $assignmentStats[] = $aStat;
+            $assignmentStatsById[$assignment->id] = $aStat;
+
+            $assignmentsList[] = [
+                'id' => $assignment->id,
+                'title' => $assignment->title,
+                'due_date' => $assignment->due_date?->toIso8601String(),
+                'is_overdue' => $assignment->due_date !== null && $assignment->due_date->isPast(),
+                'assign_to_all' => (bool) ($assignment->assign_to_all ?? true),
+                'problems_count' => $assignment->problems->count(),
+                'target_students_count' => count($targetStudentIds),
+            ];
+        }
+
+        // Resolve scoped students, problems, and per-problem minimum submission date
+        /** @var Collection<int, Profile> $students */
+        /** @var Collection<int, Problem> $problems */
+        /** @var array<string, Carbon|null> $scopedMinCreatedAt */
+        $scopedMinCreatedAt = [];
+        /** @var Carbon|null $activeDueDate */
+        $activeDueDate = null;
+
+        if ($scope === 'assignment' && $selectedAssignment !== null) {
+            $targetIds = $this->resolveAssignmentTargetStudentIds(
+                $selectedAssignment,
+                $allEnrolledStudentIds,
+                $enrolledStudentIdLookup
+            );
+            $targetLookup = array_flip($targetIds);
+            $students = $allEnrolledStudents
+                ->filter(fn (Profile $s) => isset($targetLookup[$s->id]))
+                ->values();
+            $problems = $selectedAssignment->problems->values();
+            $activeDueDate = $selectedAssignment->due_date;
+
+            foreach ($problems as $p) {
+                $scopedMinCreatedAt[$p->id] = $selectedAssignment->created_at;
+            }
+        } elseif ($scope === 'custom') {
+            $students = $allEnrolledStudents;
+            $problems = $classroom->problems->values();
+            foreach ($problems as $p) {
+                $scopedMinCreatedAt[$p->id] = null;
+            }
+        } else {
+            $students = $allEnrolledStudents;
+            $problems = collect(array_values($allProblemsById));
+            $scopedMinCreatedAt = $allProblemMinCreatedAt;
+        }
+
+        $studentIds = $students->pluck('id')->all();
+        $problemIds = $problems->pluck('id')->all();
+        $studentsCount = count($studentIds);
+        $problemsCount = count($problemIds);
+
+        $scopedStudentLookup = array_flip($studentIds);
+        $scopedProblemLookup = array_flip($problemIds);
+
+        // Filter submissions & tutor sessions for the active scope
+        /** @var Collection<int, Submission> $submissions */
+        $submissions = $allClassroomSubmissions
+            ->filter(function (Submission $sub) use ($scopedStudentLookup, $scopedProblemLookup, $scopedMinCreatedAt): bool {
+                if (! isset($scopedStudentLookup[$sub->student_id]) || ! isset($scopedProblemLookup[$sub->problem_id])) {
+                    return false;
+                }
+                $minAt = $scopedMinCreatedAt[$sub->problem_id] ?? null;
+                if ($minAt !== null && ($sub->created_at === null || $sub->created_at->lt($minAt))) {
+                    return false;
+                }
+
+                return true;
+            })
+            ->values();
+
+        /** @var Collection<int, TutorSession> $tutorSessions */
+        $tutorSessions = $allClassroomTutorSessions
+            ->filter(function (TutorSession $ts) use ($scopedStudentLookup, $scopedProblemLookup, $scopedMinCreatedAt): bool {
+                if (! isset($scopedStudentLookup[$ts->student_id]) || ! isset($scopedProblemLookup[$ts->problem_id])) {
+                    return false;
+                }
+                $minAt = $scopedMinCreatedAt[$ts->problem_id] ?? null;
+                if ($minAt !== null && ($ts->created_at === null || $ts->created_at->lt($minAt))) {
+                    return false;
+                }
+
+                return true;
+            })
+            ->values();
 
         // Group submissions by [student_id][problem_id]
         /** @var array<string, array<string, array<int, Submission>>> $byStudentProblem */
@@ -135,10 +299,8 @@ class AnalyticsController extends Controller
             }
         }
 
-        // Compute top_weaknesses (native PostgreSQL UNNEST on pgsql; identical PHP fallback on SQLite tests)
+        // Compute top_weaknesses (native PostgreSQL UNNEST scoped to exact filtered submission IDs; PHP fallback on SQLite)
         $topWeaknesses = $this->aggregateClassroomWeaknesses(
-            $problemIds,
-            $studentIds,
             $submissions,
             $studentsCount
         );
@@ -174,12 +336,13 @@ class AnalyticsController extends Controller
             $studentFailedOnlyProblems = 0;
             $studentTotalFailedSubs = 0;
             $studentLowIndependence = 0;
+            $studentHasLateCell = false;
             /** @var array<string, int> $studentWeaknessCounts */
             $studentWeaknessCounts = [];
             $cells = [];
 
             foreach ($problems as $problem) {
-                $maxScore = $problemMaxScores[$problem->id];
+                $maxScore = $allProblemMaxScores[$problem->id] ?? 100;
                 $pairSubs = $byStudentProblem[$student->id][$problem->id] ?? [];
                 $attemptsCount = count($pairSubs);
 
@@ -193,6 +356,7 @@ class AnalyticsController extends Controller
                         'latest_submission_id' => null,
                         'has_analysis' => false,
                         'analysis_status' => null,
+                        'submitted_late' => false,
                     ];
                     continue;
                 }
@@ -203,6 +367,8 @@ class AnalyticsController extends Controller
                 $bestScore = 0;
                 $hasAccepted = false;
                 $attemptsUntilFirstAccepted = null;
+                /** @var Carbon|null $firstAcceptedAt */
+                $firstAcceptedAt = null;
                 $preferredSubmission = $pairSubs[$attemptsCount - 1];
                 $preferredPriority = -1;
 
@@ -214,6 +380,7 @@ class AnalyticsController extends Controller
                         if (! $hasAccepted) {
                             $hasAccepted = true;
                             $attemptsUntilFirstAccepted = $idx + 1;
+                            $firstAcceptedAt = $sub->created_at;
                         }
                     } else {
                         $studentTotalFailedSubs++;
@@ -244,6 +411,15 @@ class AnalyticsController extends Controller
                         $preferredPriority = $priority;
                         $preferredSubmission = $sub;
                     }
+                }
+
+                $cellSubmittedLate = $hasAccepted
+                    && $activeDueDate !== null
+                    && $firstAcceptedAt !== null
+                    && $firstAcceptedAt->gt($activeDueDate);
+
+                if ($cellSubmittedLate) {
+                    $studentHasLateCell = true;
                 }
 
                 if ($hasAccepted) {
@@ -277,12 +453,24 @@ class AnalyticsController extends Controller
                     'latest_submission_id' => $preferredSubmission->id,
                     'has_analysis' => $preferredAnalysis !== null,
                     'analysis_status' => $preferredAnalysis?->status,
+                    'submitted_late' => $cellSubmittedLate,
                 ];
             }
 
             $studentAvgScore = count($studentScorePcts) > 0
                 ? round(array_sum($studentScorePcts) / count($studentScorePcts), 1)
                 : null;
+
+            $assignmentStatus = null;
+            if ($scope === 'assignment') {
+                if ($problemsCount > 0 && $studentSolved >= $problemsCount) {
+                    $assignmentStatus = $studentHasLateCell ? 'late' : 'on_time';
+                } elseif ($studentAttempted > 0) {
+                    $assignmentStatus = 'in_progress';
+                } else {
+                    $assignmentStatus = 'not_started';
+                }
+            }
 
             $matrixRows[] = [
                 'student' => [
@@ -294,6 +482,7 @@ class AnalyticsController extends Controller
                 'attempted_count' => $studentAttempted,
                 'solved_count' => $studentSolved,
                 'avg_score' => $studentAvgScore,
+                'assignment_status' => $assignmentStatus,
                 'cells' => $cells,
             ];
 
@@ -401,7 +590,8 @@ class AnalyticsController extends Controller
                 'id' => $problem->id,
                 'name' => $problem->name,
                 'difficulty' => $problem->difficulty,
-                'max_score' => $problemMaxScores[$problem->id],
+                'is_public' => (bool) $problem->is_public,
+                'max_score' => $allProblemMaxScores[$problem->id] ?? 100,
                 'attempted_students_count' => $attemptedStudents,
                 'solved_students_count' => $solvedStudents,
                 'pass_rate' => $attemptedStudents > 0
@@ -467,12 +657,20 @@ class AnalyticsController extends Controller
                 'id' => $p->id,
                 'name' => $p->name,
                 'difficulty' => $p->difficulty,
-                'max_score' => $problemMaxScores[$p->id],
+                'is_public' => (bool) $p->is_public,
+                'max_score' => $allProblemMaxScores[$p->id] ?? 100,
             ];
         }
 
         return response()->json([
             'classroom' => $classroom->only(['id', 'name', 'invite_code']),
+            'scope' => $scope,
+            'selected_assignment' => $selectedAssignment !== null
+                ? ($assignmentStatsById[$selectedAssignment->id] ?? null)
+                : null,
+            'assignments' => $assignmentsList,
+            'assignment_stats' => $assignmentStats,
+            'custom_problems_count' => $classroom->problems->count(),
             'kpis' => $kpis,
             'top_weaknesses' => $topWeaknesses,
             'error_distribution' => $errorDistribution,
@@ -517,9 +715,47 @@ class AnalyticsController extends Controller
             return response()->json(['message' => 'Elevul nu este înscris în această clasă.'], 404);
         }
 
+        // Unify custom classroom problems + problems from assignments targeting this student
+        $studentAssignments = Assignment::query()
+            ->with([
+                'problems' => fn ($query) => $query
+                    ->withSum('testCases as max_score', 'points_weight'),
+            ])
+            ->where('classroom_id', $classroom->id)
+            ->where(function ($q) use ($student): void {
+                $q->where('assign_to_all', true)
+                    ->orWhereHas('assignedStudents', fn ($sq) => $sq->where('profiles.id', $student->id));
+            })
+            ->get();
+
+        /** @var array<string, Problem> $problemsById */
+        $problemsById = [];
+        /** @var array<string, Carbon|null> $problemMinCreatedAt */
+        $problemMinCreatedAt = [];
+
+        foreach ($classroom->problems as $p) {
+            $problemsById[$p->id] = $p;
+            $problemMinCreatedAt[$p->id] = null;
+        }
+
+        foreach ($studentAssignments as $assignment) {
+            foreach ($assignment->problems as $p) {
+                if (! isset($problemsById[$p->id])) {
+                    $problemsById[$p->id] = $p;
+                    $problemMinCreatedAt[$p->id] = $assignment->created_at;
+                } elseif (
+                    $problemMinCreatedAt[$p->id] !== null
+                    && $assignment->created_at !== null
+                    && $assignment->created_at->lt($problemMinCreatedAt[$p->id])
+                ) {
+                    $problemMinCreatedAt[$p->id] = $assignment->created_at;
+                }
+            }
+        }
+
         /** @var Collection<int, Problem> $problems */
-        $problems = $classroom->problems->values();
-        $problemIds = $problems->pluck('id')->all();
+        $problems = collect(array_values($problemsById));
+        $problemIds = array_keys($problemsById);
 
         /** @var Collection<int, Submission> $submissions */
         $submissions = count($problemIds) > 0
@@ -539,20 +775,32 @@ class AnalyticsController extends Controller
                     'telemetry',
                     'created_at',
                 ])
+                ->filter(function (Submission $sub) use ($problemMinCreatedAt): bool {
+                    $minAt = $problemMinCreatedAt[$sub->problem_id] ?? null;
+                    if ($minAt !== null && ($sub->created_at === null || $sub->created_at->lt($minAt))) {
+                        return false;
+                    }
+
+                    return true;
+                })
+                ->values()
             : collect();
 
         $totalHintsUsed = count($problemIds) > 0
             ? (int) TutorSession::query()
                 ->whereIn('problem_id', $problemIds)
                 ->where('student_id', $student->id)
+                ->get(['problem_id', 'hints_given_count', 'created_at'])
+                ->filter(function (TutorSession $ts) use ($problemMinCreatedAt): bool {
+                    $minAt = $problemMinCreatedAt[$ts->problem_id] ?? null;
+                    if ($minAt !== null && ($ts->created_at === null || $ts->created_at->lt($minAt))) {
+                        return false;
+                    }
+
+                    return true;
+                })
                 ->sum('hints_given_count')
             : 0;
-
-        /** @var array<string, Problem> $problemsById */
-        $problemsById = [];
-        foreach ($problems as $p) {
-            $problemsById[$p->id] = $p;
-        }
 
         /** @var array<string, array<int, Submission>> $subsByProblem */
         $subsByProblem = [];
@@ -620,6 +868,7 @@ class AnalyticsController extends Controller
                     'problem_id' => $problem->id,
                     'problem_name' => $problem->name,
                     'difficulty' => $problem->difficulty,
+                    'is_public' => (bool) $problem->is_public,
                     'status' => 'not_attempted',
                     'best_score' => null,
                     'max_score' => $maxScore,
@@ -659,6 +908,7 @@ class AnalyticsController extends Controller
                 'problem_id' => $problem->id,
                 'problem_name' => $problem->name,
                 'difficulty' => $problem->difficulty,
+                'is_public' => (bool) $problem->is_public,
                 'status' => $hasAccepted ? 'accepted' : ($bestScore > 0 ? 'partial' : 'failed'),
                 'best_score' => $bestScore,
                 'max_score' => $maxScore,
@@ -708,7 +958,22 @@ class AnalyticsController extends Controller
             return response()->json(['message' => 'Submisia nu a fost găsită.'], 404);
         }
 
-        if (! $submission->problem->classroom || $submission->problem->classroom->teacher_id !== $profile->id) {
+        $ownsCustomProblem = $submission->problem->classroom !== null
+            && $submission->problem->classroom->teacher_id === $profile->id;
+
+        $assignedInTeacherClassroom = false;
+        if (! $ownsCustomProblem) {
+            $assignedInTeacherClassroom = DB::table('assignments')
+                ->join('classrooms', 'classrooms.id', '=', 'assignments.classroom_id')
+                ->join('classroom_students', 'classroom_students.classroom_id', '=', 'classrooms.id')
+                ->join('assignment_problems', 'assignment_problems.assignment_id', '=', 'assignments.id')
+                ->where('classrooms.teacher_id', $profile->id)
+                ->where('classroom_students.student_id', $submission->student_id)
+                ->where('assignment_problems.problem_id', $submission->problem_id)
+                ->exists();
+        }
+
+        if (! $ownsCustomProblem && ! $assignedInTeacherClassroom) {
             return response()->json(['message' => 'Nu ai acces la analiza acestei submisii.'], 403);
         }
 
@@ -792,27 +1057,176 @@ class AnalyticsController extends Controller
     }
 
     /**
-     * Aggregate top weaknesses via PostgreSQL UNNEST(ai_session_analyses.weaknesses),
-     * with an equivalent fallback for SQLite unit tests.
+     * @param  array<int, string>  $allEnrolledStudentIds
+     * @param  array<string, int>  $enrolledStudentIdLookup
+     * @return array<int, string>
+     */
+    private function resolveAssignmentTargetStudentIds(
+        Assignment $assignment,
+        array $allEnrolledStudentIds,
+        array $enrolledStudentIdLookup
+    ): array {
+        if ((bool) ($assignment->assign_to_all ?? true)) {
+            return $allEnrolledStudentIds;
+        }
+
+        $targeted = [];
+        foreach ($assignment->assignedStudents as $stu) {
+            if (isset($enrolledStudentIdLookup[$stu->id])) {
+                $targeted[] = $stu->id;
+            }
+        }
+
+        return array_values(array_unique($targeted));
+    }
+
+    /**
+     * @param  array<int, string>  $targetStudentIds
+     * @param  Collection<int, Submission>  $allSubmissions
+     * @param  array<string, int>  $problemMaxScores
+     * @return array<string, mixed>
+     */
+    private function computeSingleAssignmentStats(
+        Assignment $assignment,
+        array $targetStudentIds,
+        Collection $allSubmissions,
+        array $problemMaxScores
+    ): array {
+        $aProblemIds = $assignment->problems->pluck('id')->all();
+        $totalProblems = count($aProblemIds);
+        $targetCount = count($targetStudentIds);
+        $assignedAt = $assignment->created_at;
+        $dueDate = $assignment->due_date;
+
+        $studentLookup = array_flip($targetStudentIds);
+        $problemLookup = array_flip($aProblemIds);
+
+        /** @var array<string, array<string, array<int, Submission>>> $subsMap */
+        $subsMap = [];
+        $totalSubs = 0;
+        /** @var array<string, int> $weaknessCounts */
+        $weaknessCounts = [];
+
+        foreach ($allSubmissions as $sub) {
+            if (! isset($studentLookup[$sub->student_id]) || ! isset($problemLookup[$sub->problem_id])) {
+                continue;
+            }
+            if ($assignedAt !== null && ($sub->created_at === null || $sub->created_at->lt($assignedAt))) {
+                continue;
+            }
+
+            $subsMap[$sub->student_id][$sub->problem_id][] = $sub;
+            $totalSubs++;
+
+            /** @var AiSessionAnalysis|null $analysis */
+            $analysis = $sub->analysis;
+            if ($analysis && $analysis->status === 'completed') {
+                foreach ($analysis->weaknesses as $w) {
+                    $weaknessCounts[$w] = ($weaknessCounts[$w] ?? 0) + 1;
+                }
+            }
+        }
+
+        $onTimeCount = 0;
+        $lateCount = 0;
+        $inProgressCount = 0;
+        $notStartedCount = 0;
+        $scorePcts = [];
+
+        foreach ($targetStudentIds as $sid) {
+            $solvedCount = 0;
+            $attemptedCount = 0;
+            /** @var Carbon|null $latestFirstAcceptedAt */
+            $latestFirstAcceptedAt = null;
+
+            foreach ($aProblemIds as $pid) {
+                $pairSubs = $subsMap[$sid][$pid] ?? [];
+                if (count($pairSubs) === 0) {
+                    continue;
+                }
+                $attemptedCount++;
+
+                $bestScore = 0;
+                $firstAccepted = null;
+                foreach ($pairSubs as $sub) {
+                    if ($sub->score > $bestScore) {
+                        $bestScore = $sub->score;
+                    }
+                    if ($sub->status === 'accepted' && $firstAccepted === null) {
+                        $firstAccepted = $sub->created_at;
+                    }
+                }
+
+                $maxScore = $problemMaxScores[$pid] ?? 100;
+                $scorePcts[] = min(100.0, round(($bestScore / max(1, $maxScore)) * 100, 1));
+
+                if ($firstAccepted !== null) {
+                    $solvedCount++;
+                    if ($latestFirstAcceptedAt === null || $firstAccepted->gt($latestFirstAcceptedAt)) {
+                        $latestFirstAcceptedAt = $firstAccepted;
+                    }
+                }
+            }
+
+            if ($totalProblems > 0 && $solvedCount >= $totalProblems) {
+                if ($dueDate !== null && $latestFirstAcceptedAt !== null && $latestFirstAcceptedAt->gt($dueDate)) {
+                    $lateCount++;
+                } else {
+                    $onTimeCount++;
+                }
+            } elseif ($attemptedCount > 0) {
+                $inProgressCount++;
+            } else {
+                $notStartedCount++;
+            }
+        }
+
+        arsort($weaknessCounts);
+        $completedCount = $onTimeCount + $lateCount;
+
+        return [
+            'id' => $assignment->id,
+            'title' => $assignment->title,
+            'description' => $assignment->description,
+            'due_date' => $dueDate?->toIso8601String(),
+            'is_overdue' => $dueDate !== null && $dueDate->isPast(),
+            'assign_to_all' => (bool) ($assignment->assign_to_all ?? true),
+            'problems_count' => $totalProblems,
+            'target_students_count' => $targetCount,
+            'on_time_count' => $onTimeCount,
+            'late_count' => $lateCount,
+            'in_progress_count' => $inProgressCount,
+            'not_started_count' => $notStartedCount,
+            'completed_count' => $completedCount,
+            'completion_rate' => $targetCount > 0
+                ? round(($completedCount / $targetCount) * 100, 1)
+                : 0.0,
+            'avg_score' => count($scorePcts) > 0
+                ? round(array_sum($scorePcts) / count($scorePcts), 1)
+                : 0.0,
+            'total_submissions' => $totalSubs,
+            'top_weaknesses' => array_slice(array_keys($weaknessCounts), 0, 2),
+        ];
+    }
+
+    /**
+     * Aggregate top weaknesses via PostgreSQL UNNEST(ai_session_analyses.weaknesses)
+     * scoped strictly to the filtered submission IDs, with an identical fallback for SQLite tests.
      *
-     * @param  array<int, string>  $problemIds
-     * @param  array<int, string>  $studentIds
      * @param  Collection<int, Submission>  $submissions
      * @return array<int, array{weakness: string, occurrences: int, affected_students_count: int, affected_percentage: float}>
      */
     private function aggregateClassroomWeaknesses(
-        array $problemIds,
-        array $studentIds,
         Collection $submissions,
         int $studentsCount
     ): array {
-        if ($studentsCount === 0 || count($problemIds) === 0) {
+        if ($studentsCount === 0 || $submissions->isEmpty()) {
             return [];
         }
 
         if (DB::getDriverName() === 'pgsql') {
-            $problemPlaceholders = implode(',', array_fill(0, count($problemIds), '?'));
-            $studentPlaceholders = implode(',', array_fill(0, count($studentIds), '?'));
+            $submissionIds = $submissions->pluck('id')->all();
+            $placeholders = implode(',', array_fill(0, count($submissionIds), '?'));
 
             $sql = <<<SQL
                 SELECT
@@ -823,14 +1237,13 @@ class AnalyticsController extends Controller
                 INNER JOIN submissions s ON s.id = a.submission_id
                 CROSS JOIN LATERAL UNNEST(a.weaknesses) AS w
                 WHERE a.status = 'completed'
-                  AND s.problem_id IN ({$problemPlaceholders})
-                  AND s.student_id IN ({$studentPlaceholders})
+                  AND s.id IN ({$placeholders})
                 GROUP BY w
                 ORDER BY affected_students_count DESC, occurrences DESC, w ASC
                 LIMIT 15
             SQL;
 
-            $rows = DB::select($sql, array_merge($problemIds, $studentIds));
+            $rows = DB::select($sql, $submissionIds);
 
             return array_map(function ($row) use ($studentsCount): array {
                 $affected = (int) $row->affected_students_count;

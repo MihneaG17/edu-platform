@@ -7,6 +7,7 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  Legend,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -15,6 +16,7 @@ import {
   YAxis,
 } from 'recharts'
 import {
+  getClassroomAnalytics,
   getStudentReport,
   getSubmissionAnalysis,
   type ClassroomAnalyticsPayload,
@@ -112,12 +114,53 @@ function escapeCsvCell(value: string | number | null | undefined): string {
   return str
 }
 
-export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsPayload }) {
+export default function AnalyticsDashboard({
+  data: initialData,
+}: {
+  data: ClassroomAnalyticsPayload
+}) {
+  const [data, setData] = useState<ClassroomAnalyticsPayload>(initialData)
+  const [isLoadingScope, setIsLoadingScope] = useState(false)
+  const [scopeError, setScopeError] = useState<string | null>(null)
   const [drawerMode, setDrawerMode] = useState<'none' | 'submission' | 'student'>('none')
   const [isLoadingDrawer, setIsLoadingDrawer] = useState(false)
   const [drawerError, setDrawerError] = useState<string | null>(null)
   const [submissionDetail, setSubmissionDetail] = useState<SubmissionAnalysisPayload | null>(null)
   const [studentReport, setStudentReport] = useState<StudentReportPayload | null>(null)
+
+  useEffect(() => {
+    setData(initialData)
+  }, [initialData])
+
+  const selectedFilterValue =
+    data.scope === 'assignment' && data.selected_assignment
+      ? `assignment:${data.selected_assignment.id}`
+      : data.scope === 'custom'
+        ? 'custom'
+        : 'all'
+
+  async function handleScopeChange(value: string) {
+    setScopeError(null)
+    setIsLoadingScope(true)
+
+    let filter: { assignmentId?: string; scope?: 'all' | 'custom' } = { scope: 'all' }
+    if (value.startsWith('assignment:')) {
+      filter = { assignmentId: value.slice('assignment:'.length) }
+    } else if (value === 'custom') {
+      filter = { scope: 'custom' }
+    }
+
+    const res = await getClassroomAnalytics(data.classroom.id, filter)
+    setIsLoadingScope(false)
+
+    if (!res.ok) {
+      setScopeError(res.error)
+      return
+    }
+
+    setData(res.data)
+    setDrawerMode('none')
+  }
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -177,6 +220,20 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
     [data.error_distribution]
   )
 
+  const assignmentChartData = useMemo(
+    () =>
+      (data.assignment_stats ?? []).map((a) => ({
+        id: a.id,
+        name: a.title.length > 24 ? `${a.title.slice(0, 22)}…` : a.title,
+        fullTitle: a.title,
+        laTimp: a.on_time_count,
+        intarziere: a.late_count,
+        inLucru: a.in_progress_count,
+        nepredate: a.not_started_count,
+      })),
+    [data.assignment_stats]
+  )
+
   function handleExportCsv() {
     const header = [
       'Elev',
@@ -193,7 +250,9 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
       row.solved_count,
       row.attempted_count,
       row.avg_score ?? '',
-      ...row.cells.map((c) => (c.best_score !== null ? `${c.best_score}` : '—')),
+      ...row.cells.map((c) =>
+        c.best_score !== null ? `${c.best_score}${c.submitted_late ? ' (întârziere)' : ''}` : '—'
+      ),
     ])
 
     const csvLines = [
@@ -207,7 +266,11 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `raport-${data.classroom.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`
+    const suffix =
+      data.scope === 'assignment' && data.selected_assignment
+        ? `-${data.selected_assignment.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+        : ''
+    link.download = `raport-${data.classroom.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}${suffix}.csv`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -256,6 +319,125 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-6 py-8">
+        {/* Bara de filtrare context: Toata clasa / Tema specifica / Doar probleme custom */}
+        {(data.assignments.length > 0 || data.custom_problems_count > 0) && (
+          <section className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-sm print:hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <label
+                  htmlFor="analytics-scope-select"
+                  className="text-xs font-semibold uppercase tracking-wide text-zinc-500"
+                >
+                  Context analiză:
+                </label>
+                <select
+                  id="analytics-scope-select"
+                  value={selectedFilterValue}
+                  disabled={isLoadingScope}
+                  onChange={(e) => void handleScopeChange(e.target.value)}
+                  className="min-w-[260px] rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-900 focus:border-zinc-900 focus:outline-none disabled:opacity-60"
+                >
+                  <option value="all">
+                    Toată clasa (toate temele și problemele)
+                  </option>
+                  {data.assignments.length > 0 && (
+                    <optgroup label="Filtrează pe o temă specifică">
+                      {data.assignments.map((a) => (
+                        <option key={a.id} value={`assignment:${a.id}`}>
+                          Temă: {a.title} ({a.problems_count}{' '}
+                          {a.problems_count === 1 ? 'problemă' : 'probleme'} •{' '}
+                          {a.target_students_count}{' '}
+                          {a.target_students_count === 1 ? 'elev' : 'elevi'})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {data.custom_problems_count > 0 && (
+                    <option value="custom">
+                      Doar problemele custom ale clasei ({data.custom_problems_count})
+                    </option>
+                  )}
+                </select>
+
+                {isLoadingScope && (
+                  <span className="text-xs text-zinc-500">Se recalculează statisticile...</span>
+                )}
+              </div>
+
+              {data.scope !== 'all' && (
+                <button
+                  type="button"
+                  disabled={isLoadingScope}
+                  onClick={() => void handleScopeChange('all')}
+                  className="rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-1.5 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100"
+                >
+                  ← Vezi toată clasa
+                </button>
+              )}
+            </div>
+
+            {scopeError && (
+              <p className="text-xs font-medium text-rose-600" role="alert">
+                {scopeError}
+              </p>
+            )}
+
+            {data.scope === 'assignment' && data.selected_assignment && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-3 text-xs">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-zinc-900">
+                      {data.selected_assignment.title}
+                    </span>
+                    {data.selected_assignment.due_date && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          data.selected_assignment.is_overdue
+                            ? 'bg-rose-100 text-rose-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {data.selected_assignment.is_overdue ? 'Termen depășit' : 'În termen'} •{' '}
+                        {new Date(data.selected_assignment.due_date).toLocaleDateString('ro-RO')}
+                      </span>
+                    )}
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        data.selected_assignment.assign_to_all
+                          ? 'bg-zinc-200 text-zinc-700'
+                          : 'bg-indigo-100 text-indigo-800'
+                      }`}
+                    >
+                      {data.selected_assignment.assign_to_all
+                        ? `Toți elevii (${data.selected_assignment.target_students_count})`
+                        : `Temă selectivă (${data.selected_assignment.target_students_count} elevi)`}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-500">
+                    Statisticile, graficele și matricea de mai jos includ exclusiv submisiile
+                    trimise după crearea acestei teme.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                  <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-emerald-800">
+                    {data.selected_assignment.on_time_count} la timp
+                  </span>
+                  <span className="rounded-full bg-amber-100 px-2.5 py-1 text-amber-800">
+                    {data.selected_assignment.late_count} cu întârziere
+                  </span>
+                  <span className="rounded-full bg-blue-100 px-2.5 py-1 text-blue-800">
+                    {data.selected_assignment.in_progress_count} în lucru
+                  </span>
+                  <span className="rounded-full bg-zinc-200 px-2.5 py-1 text-zinc-700">
+                    {data.selected_assignment.not_started_count} nepredate
+                  </span>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Randul 1: Carduri KPI */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-zinc-200 bg-white p-5 shadow-sm">
@@ -337,6 +519,160 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
             </p>
           </div>
         </section>
+
+        {/* Sectiune dedicata: Performanta pe Teme (vizibila in modul Toata clasa) */}
+        {data.scope === 'all' && data.assignment_stats.length > 0 && (
+          <section className="space-y-5 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-900">
+                  Performanță pe Teme ({data.assignment_stats.length})
+                </h2>
+                <p className="text-xs text-zinc-500">
+                  Compară rata de predare (la timp vs. întârziere), scorul mediu și lacunele AI pe
+                  fiecare temă. Click pe „Analizează” pentru a filtra întregul dashboard pe o temă.
+                </p>
+              </div>
+            </div>
+
+            {assignmentChartData.length > 0 && (
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={assignmentChartData}
+                    margin={{ top: 8, right: 16, left: 0, bottom: 4 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e4e4e7" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#3f3f46' }} />
+                    <YAxis
+                      allowDecimals={false}
+                      tick={{ fontSize: 11, fill: '#71717a' }}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        borderRadius: '0.75rem',
+                        border: '1px solid #e4e4e7',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '11px' }} />
+                    <Bar dataKey="laTimp" name="La timp" stackId="a" fill="#10b981" />
+                    <Bar dataKey="intarziere" name="Cu întârziere" stackId="a" fill="#f59e0b" />
+                    <Bar dataKey="inLucru" name="În lucru" stackId="a" fill="#60a5fa" />
+                    <Bar
+                      dataKey="nepredate"
+                      name="Nepredate"
+                      stackId="a"
+                      fill="#d4d4d8"
+                      radius={[4, 4, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-zinc-200 text-zinc-500">
+                    <th className="py-2 pr-4 font-semibold">Temă</th>
+                    <th className="px-3 py-2 font-semibold">Termen</th>
+                    <th className="px-3 py-2 text-center font-semibold">Predări</th>
+                    <th className="px-3 py-2 text-center font-semibold">Finalizare</th>
+                    <th className="px-3 py-2 text-center font-semibold">Scor mediu</th>
+                    <th className="px-3 py-2 font-semibold">Top lacune AI</th>
+                    <th className="py-2 pl-3 text-right font-semibold print:hidden">Acțiune</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {data.assignment_stats.map((a) => (
+                    <tr key={a.id} className="hover:bg-zinc-50/70">
+                      <td className="py-3 pr-4">
+                        <p className="font-semibold text-zinc-900">{a.title}</p>
+                        <p className="text-[11px] text-zinc-400">
+                          {a.problems_count}{' '}
+                          {a.problems_count === 1 ? 'problemă' : 'probleme'} •{' '}
+                          {a.assign_to_all
+                            ? `Toți elevii (${a.target_students_count})`
+                            : `${a.target_students_count} elevi selectați`}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3">
+                        {a.due_date ? (
+                          <span
+                            className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              a.is_overdue
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {new Date(a.due_date).toLocaleDateString('ro-RO')}
+                          </span>
+                        ) : (
+                          <span className="text-zinc-400">Fără termen</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <div className="flex flex-wrap items-center justify-center gap-1 text-[10px] font-semibold">
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800">
+                            {a.on_time_count} la timp
+                          </span>
+                          {a.late_count > 0 && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">
+                              {a.late_count} întârziere
+                            </span>
+                          )}
+                          {a.in_progress_count > 0 && (
+                            <span className="rounded bg-blue-100 px-1.5 py-0.5 text-blue-800">
+                              {a.in_progress_count} în lucru
+                            </span>
+                          )}
+                          {a.not_started_count > 0 && (
+                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-zinc-600">
+                              {a.not_started_count} nepredate
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-center font-semibold text-zinc-800">
+                        {a.completion_rate}%
+                      </td>
+                      <td className="px-3 py-3 text-center font-semibold text-zinc-800">
+                        {a.total_submissions > 0 ? `${a.avg_score}%` : '—'}
+                      </td>
+                      <td className="px-3 py-3">
+                        {a.top_weaknesses.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {a.top_weaknesses.map((w) => (
+                              <span
+                                key={w}
+                                className="rounded bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-700"
+                              >
+                                {formatWeakness(w)}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-zinc-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-3 pl-3 text-right print:hidden">
+                        <button
+                          type="button"
+                          disabled={isLoadingScope}
+                          onClick={() => void handleScopeChange(`assignment:${a.id}`)}
+                          className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-100"
+                        >
+                          Analizează →
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         {/* Randul 2: Grafice Recharts */}
         <section className="grid gap-6 lg:grid-cols-2">
@@ -674,8 +1010,15 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
                         key={p.id}
                         className="min-w-[116px] px-2 py-2.5 text-center font-semibold text-zinc-700"
                       >
-                        <div className="truncate" title={p.name}>
-                          {p.name}
+                        <div className="flex items-center justify-center gap-1">
+                          <span className="truncate" title={p.name}>
+                            {p.name}
+                          </span>
+                          {p.is_public && (
+                            <span className="shrink-0 rounded bg-blue-100 px-1 py-0.5 text-[9px] font-semibold text-blue-800">
+                              Catalog
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] font-normal uppercase text-zinc-400">
                           {p.difficulty} • {p.max_score}p
@@ -688,13 +1031,25 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
                   {data.matrix.rows.map((row) => (
                     <tr key={row.student.id} className="hover:bg-zinc-50/70">
                       <td className="sticky left-0 z-10 bg-white py-2.5 pr-4">
-                        <button
-                          type="button"
-                          onClick={() => void openStudentDrawer(row.student.id)}
-                          className="text-left font-semibold text-zinc-900 hover:underline"
-                        >
-                          {formatStudentName(row.student)}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void openStudentDrawer(row.student.id)}
+                            className="text-left font-semibold text-zinc-900 hover:underline"
+                          >
+                            {formatStudentName(row.student)}
+                          </button>
+                          {row.assignment_status === 'on_time' && (
+                            <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-800">
+                              La timp
+                            </span>
+                          )}
+                          {row.assignment_status === 'late' && (
+                            <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800">
+                              Cu întârziere
+                            </span>
+                          )}
+                        </div>
                         {row.student.email && (
                           <div className="text-[11px] text-zinc-400">{row.student.email}</div>
                         )}
@@ -709,13 +1064,15 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
                       </td>
                       {row.cells.map((cell) => {
                         const cellStyles =
-                          cell.status === 'accepted'
-                            ? 'border-emerald-200 bg-emerald-100 text-emerald-900 hover:bg-emerald-200/80'
-                            : cell.status === 'partial'
-                              ? 'border-amber-200 bg-amber-100 text-amber-900 hover:bg-amber-200/80'
-                              : cell.status === 'failed'
-                                ? 'border-rose-200 bg-rose-100 text-rose-900 hover:bg-rose-200/80'
-                                : 'border-zinc-200 bg-zinc-100 text-zinc-400 cursor-default'
+                          cell.status === 'accepted' && cell.submitted_late
+                            ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                            : cell.status === 'accepted'
+                              ? 'border-emerald-200 bg-emerald-100 text-emerald-900 hover:bg-emerald-200/80'
+                              : cell.status === 'partial'
+                                ? 'border-amber-200 bg-amber-100 text-amber-900 hover:bg-amber-200/80'
+                                : cell.status === 'failed'
+                                  ? 'border-rose-200 bg-rose-100 text-rose-900 hover:bg-rose-200/80'
+                                  : 'border-zinc-200 bg-zinc-100 text-zinc-400 cursor-default'
 
                         return (
                           <td key={cell.problem_id} className="px-2 py-2 text-center">
@@ -733,6 +1090,7 @@ export default function AnalyticsDashboard({ data }: { data: ClassroomAnalyticsP
                                 <div className="text-[10px] opacity-80">
                                   {cell.attempts_count}{' '}
                                   {cell.attempts_count === 1 ? 'încercare' : 'încercări'}
+                                  {cell.submitted_late ? ' • întârziere' : ''}
                                 </div>
                                 {cell.analysis_status === 'completed' && (
                                   <span

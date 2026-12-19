@@ -70,6 +70,8 @@ export default function ClassroomWorkspace({
   const [readingMaterial, setReadingMaterial] = useState<ClassroomMaterialRecord | null>(null)
   const [matTitle, setMatTitle] = useState('')
   const [matContent, setMatContent] = useState('')
+  const [matFile, setMatFile] = useState<File | null>(null)
+  const materialFileInputRef = useRef<HTMLInputElement | null>(null)
   const [isSavingMaterial, setIsSavingMaterial] = useState(false)
 
   // Integrated delete confirmation modal state
@@ -238,27 +240,55 @@ export default function ClassroomWorkspace({
 
   async function handleMaterialFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
-    if (!file) return
+    if (!file) {
+      setMatFile(null)
+      return
+    }
+
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
+    if (!matTitle.trim()) {
+      setMatTitle(file.name.replace(/\.(txt|md|pdf)$/i, ''))
+    }
+
+    if (isPdf) {
+      setMatFile(file)
+      setMatContent('')
+      return
+    }
+
+    setMatFile(null)
     const text = await file.text()
     setMatContent(text)
-    if (!matTitle.trim()) {
-      setMatTitle(file.name.replace(/\.(txt|md)$/i, ''))
+  }
+
+  function clearSelectedMaterialFile() {
+    setMatFile(null)
+    if (materialFileInputRef.current) {
+      materialFileInputRef.current.value = ''
     }
   }
 
   async function handleCreateMaterial(e: FormEvent) {
     e.preventDefault()
     setError(null)
-    if (!matTitle.trim() || !matContent.trim()) {
-      setError('Completează titlul și conținutul materialului.')
+    if (!matTitle.trim() || (!matFile && !matContent.trim())) {
+      setError('Completează titlul și conținutul materialului sau încarcă un fișier (.txt, .md, .pdf).')
       return
     }
 
     setIsSavingMaterial(true)
-    const res = await createMaterialAction(classroomId, {
-      title: matTitle.trim(),
-      content_text: matContent.trim(),
-    })
+    let res
+    if (matFile) {
+      const formData = new FormData()
+      formData.append('title', matTitle.trim())
+      formData.append('file', matFile)
+      res = await createMaterialAction(classroomId, formData)
+    } else {
+      res = await createMaterialAction(classroomId, {
+        title: matTitle.trim(),
+        content_text: matContent.trim(),
+      })
+    }
     setIsSavingMaterial(false)
 
     if (!res.ok) {
@@ -269,11 +299,19 @@ export default function ClassroomWorkspace({
     setMaterials((prev) => [res.material, ...prev])
     setMatTitle('')
     setMatContent('')
-    showSuccessToast(
-      `Material adăugat (${res.indexing.chunks_created} fragmente${
-        res.indexing.chunks_embedded > 0 ? ', indexat vectorial RAG' : ''
-      }).`
-    )
+    clearSelectedMaterialFile()
+
+    if (res.indexing.queued) {
+      showSuccessToast(
+        'Material salvat! Extragerea fragmentelor și indexarea vectorială RAG rulează în fundal.'
+      )
+    } else {
+      showSuccessToast(
+        `Material adăugat (${res.indexing.chunks_created} fragmente${
+          res.indexing.chunks_embedded > 0 ? ', indexat vectorial RAG' : ''
+        }).`
+      )
+    }
   }
 
   return (
@@ -971,8 +1009,9 @@ export default function ClassroomWorkspace({
                   Încarcă material de studiu (folosit și de Tutorul AI prin RAG)
                 </h2>
                 <p className="mt-0.5 text-xs text-zinc-500">
-                  Poți scrie direct lecția în format text/Markdown sau poți încărca un fișier `.txt`
-                  / `.md`. Materialul este împărțit automat în fragmente și indexat vectorial.
+                  Poți scrie direct lecția în format text/Markdown sau poți încărca un fișier `.txt`,
+                  `.md` sau `.pdf`. Materialul este împărțit automat în fragmente și indexat vectorial
+                  (asincron pentru PDF-uri și texte lungi).
                 </p>
               </div>
 
@@ -993,28 +1032,48 @@ export default function ClassroomWorkspace({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-zinc-700">
-                    Încarcă fișier (.txt / .md) — opțional
+                    Încarcă fișier (.txt / .md / .pdf, max 10 MB) — opțional
                   </label>
                   <input
+                    ref={materialFileInputRef}
                     type="file"
-                    accept=".txt,.md,text/plain,text/markdown"
+                    accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf"
                     onChange={(e) => void handleMaterialFileChange(e)}
                     className="mt-1 block w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-700"
                   />
+                  {matFile && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] text-indigo-800">
+                      <span className="truncate font-medium">
+                        PDF selectat: {matFile.name} ({Math.max(1, Math.round(matFile.size / 1024))} KB)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={clearSelectedMaterialFile}
+                        className="shrink-0 font-semibold text-indigo-700 hover:underline"
+                      >
+                        Renunță
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-zinc-700">
-                  Conținut lecție (Text / Markdown) *
+                  Conținut lecție (Text / Markdown) {matFile ? '(opțional — textul va fi extras din PDF)' : '*'}
                 </label>
                 <textarea
                   rows={5}
-                  required
+                  required={!matFile}
+                  disabled={Boolean(matFile)}
                   value={matContent}
                   onChange={(e) => setMatContent(e.target.value)}
-                  placeholder="Scrie explicațiile teoretice, reguli, exemple și capcane frecvente..."
-                  className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 font-mono text-xs"
+                  placeholder={
+                    matFile
+                      ? 'Textul va fi extras automat din fișierul PDF la salvare...'
+                      : 'Scrie explicațiile teoretice, reguli, exemple și capcane frecvente...'
+                  }
+                  className="mt-1 w-full rounded-lg border border-zinc-300 px-3 py-2 font-mono text-xs disabled:bg-zinc-100 disabled:text-zinc-500"
                 />
               </div>
 

@@ -259,7 +259,9 @@ class CatalogController extends Controller
                     'slug' => $p->lesson->slug,
                     'title' => $p->lesson->title,
                     'chapter' => $p->lesson->chapter?->title,
+                    'chapter_slug' => $p->lesson->chapter?->slug,
                     'grade' => $p->lesson->chapter?->grade?->title,
+                    'grade_slug' => $p->lesson->chapter?->grade?->slug,
                 ] : null,
             ];
         }

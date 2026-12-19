@@ -2,15 +2,19 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\IndexClassroomMaterialJob;
 use App\Models\Classroom;
+use App\Models\ClassroomMaterial;
 use App\Models\CurriculumChapter;
 use App\Models\CurriculumGrade;
 use App\Models\CurriculumLesson;
 use App\Models\Problem;
 use App\Models\Profile;
 use App\Services\CodeRunnerService;
+use App\Services\EmbeddingService;
 use Firebase\JWT\JWT;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
@@ -316,6 +320,88 @@ class Chapter1ApiTest extends TestCase
             ->assertJsonPath('unread_count', 1)
             ->assertJsonCount(1, 'notifications')
             ->assertJsonPath('notifications.0.title', 'Tema pentru toți');
+    }
+
+    public function test_teacher_can_upload_pdf_material_with_async_rag_indexing_and_filter_catalog(): void
+    {
+        Queue::fake();
+
+        $teacherToken = $this->makeJwt($this->teacherId);
+        $studentToken = $this->makeJwt($this->studentId);
+
+        // Catalog problems endpoint includes grade_slug & chapter_slug and filters accurately
+        $this->withToken($studentToken)
+            ->getJson('/api/catalog/problems?grade=clasa-9&chapter=baze&difficulty=medium&tag=io&search=Suma')
+            ->assertOk()
+            ->assertJsonCount(1, 'problems')
+            ->assertJsonPath('problems.0.lesson.grade_slug', 'clasa-9')
+            ->assertJsonPath('problems.0.lesson.chapter_slug', 'baze');
+
+        $this->withToken($studentToken)
+            ->getJson('/api/catalog/problems?difficulty=hard')
+            ->assertOk()
+            ->assertJsonCount(0, 'problems');
+
+        // Minimal valid PDF containing extractable text
+        $pdfBytes = $this->buildMinimalPdf('Cautarea binara are complexitate O(log n) pe vectori sortati.');
+        $pdfFile = UploadedFile::fake()->createWithContent('cautare-binara.pdf', $pdfBytes);
+
+        $uploadRes = $this->withToken($teacherToken)
+            ->post("/api/classrooms/{$this->classroom->id}/materials", [
+                'title' => 'Curs PDF Căutare Binară',
+                'file' => $pdfFile,
+            ], ['Accept' => 'application/json'])
+            ->assertCreated()
+            ->assertJsonPath('indexing.mode', 'async')
+            ->assertJsonPath('indexing.queued', true);
+
+        $materialId = (string) $uploadRes->json('material.id');
+        $this->assertStringContainsString('Cautarea binara', (string) $uploadRes->json('material.content_text'));
+
+        Queue::assertPushed(
+            IndexClassroomMaterialJob::class,
+            fn (IndexClassroomMaterialJob $job) => $job->materialId === $materialId
+        );
+
+        // Execute the queued job directly and verify chunks are created
+        $job = new IndexClassroomMaterialJob($materialId);
+        $job->handle(app(EmbeddingService::class));
+
+        $material = ClassroomMaterial::query()->withCount('chunks')->find($materialId);
+        $this->assertNotNull($material);
+        $this->assertGreaterThanOrEqual(1, (int) $material->chunks_count);
+    }
+
+    private function buildMinimalPdf(string $text): string
+    {
+        $escaped = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], $text);
+        $stream = "BT\n/F1 12 Tf\n72 720 Td\n({$escaped}) Tj\nET\n";
+        $streamLen = strlen($stream);
+
+        $objects = [
+            1 => "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            2 => "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            3 => "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+            4 => "4 0 obj\n<< /Length {$streamLen} >>\nstream\n{$stream}endstream\nendobj\n",
+            5 => "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        ];
+
+        $pdf = "%PDF-1.4\n";
+        $offsets = [0];
+        foreach ($objects as $num => $body) {
+            $offsets[$num] = strlen($pdf);
+            $pdf .= $body;
+        }
+
+        $xrefOffset = strlen($pdf);
+        $pdf .= "xref\n0 " . (count($objects) + 1) . "\n";
+        $pdf .= "0000000000 65535 f \n";
+        foreach ($objects as $num => $_) {
+            $pdf .= sprintf("%010d 00000 n \n", $offsets[$num]);
+        }
+        $pdf .= "trailer\n<< /Size " . (count($objects) + 1) . " /Root 1 0 R >>\nstartxref\n{$xrefOffset}\n%%EOF\n";
+
+        return $pdf;
     }
 
     private function makeJwt(string $userId): string

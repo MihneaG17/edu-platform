@@ -168,20 +168,28 @@ export async function deleteAssignmentAction(
   }
 }
 
+export type MaterialIndexingResult = {
+  mode?: 'sync' | 'async'
+  queued?: boolean
+  chunks_created: number
+  chunks_embedded: number
+}
+
 export async function createMaterialAction(
   classroomId: string,
-  payload: { title: string; content_text: string }
+  payload: FormData | { title: string; content_text: string }
 ): Promise<
-  | { ok: true; material: ClassroomMaterialRecord; indexing: { chunks_created: number; chunks_embedded: number } }
+  | { ok: true; material: ClassroomMaterialRecord; indexing: MaterialIndexingResult }
   | { ok: false; error: string }
 > {
   try {
+    const body = payload instanceof FormData ? payload : JSON.stringify(payload)
     const data = await fetchLaravelApi<{
       material: ClassroomMaterialRecord
-      indexing: { chunks_created: number; chunks_embedded: number }
+      indexing: MaterialIndexingResult
     }>(`/api/classrooms/${classroomId}/materials`, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body,
     })
     revalidatePath(`/dashboard/classrooms/${classroomId}`)
     return { ok: true, material: data.material, indexing: data.indexing }

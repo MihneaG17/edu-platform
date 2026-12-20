@@ -86,30 +86,10 @@ class AnalyticsController extends Controller
         }
 
         // Collect the full union of classroom custom problems + all problems used in assignments
-        /** @var array<string, Problem> $allProblemsById */
-        $allProblemsById = [];
-        /** @var array<string, Carbon|null> $allProblemMinCreatedAt */
-        $allProblemMinCreatedAt = [];
-
-        foreach ($classroom->problems as $p) {
-            $allProblemsById[$p->id] = $p;
-            $allProblemMinCreatedAt[$p->id] = null; // Custom classroom problems include all submissions
-        }
-
-        foreach ($classroomAssignments as $assignment) {
-            foreach ($assignment->problems as $p) {
-                if (! isset($allProblemsById[$p->id])) {
-                    $allProblemsById[$p->id] = $p;
-                    $allProblemMinCreatedAt[$p->id] = $assignment->created_at;
-                } elseif (
-                    $allProblemMinCreatedAt[$p->id] !== null
-                    && $assignment->created_at !== null
-                    && $assignment->created_at->lt($allProblemMinCreatedAt[$p->id])
-                ) {
-                    $allProblemMinCreatedAt[$p->id] = $assignment->created_at;
-                }
-            }
-        }
+        [$allProblemsById, $allProblemMinCreatedAt] = $this->collectUnifiedProblems(
+            $classroom->problems,
+            $classroomAssignments
+        );
 
         // Fetch all submissions for the classroom's students across all relevant problems (single query)
         $allEnrolledStudentIds = $allEnrolledStudents->pluck('id')->all();
@@ -321,291 +301,29 @@ class AnalyticsController extends Controller
         }
 
         // Compute matrix rows, student metrics, and KPI accumulators
-        $solvedPairsCount = 0;
-        $attemptedPairsCount = 0;
-        $pairScorePercentages = [];
-        $attemptsToAcceptList = [];
-
-        $matrixRows = [];
-        $studentsAtRisk = [];
-
-        foreach ($students as $student) {
-            $studentSolved = 0;
-            $studentAttempted = 0;
-            $studentScorePcts = [];
-            $studentFailedOnlyProblems = 0;
-            $studentTotalFailedSubs = 0;
-            $studentLowIndependence = 0;
-            $studentHasLateCell = false;
-            /** @var array<string, int> $studentWeaknessCounts */
-            $studentWeaknessCounts = [];
-            $cells = [];
-
-            foreach ($problems as $problem) {
-                $maxScore = $allProblemMaxScores[$problem->id] ?? 100;
-                $pairSubs = $byStudentProblem[$student->id][$problem->id] ?? [];
-                $attemptsCount = count($pairSubs);
-
-                if ($attemptsCount === 0) {
-                    $cells[] = [
-                        'problem_id' => $problem->id,
-                        'status' => 'not_attempted',
-                        'best_score' => null,
-                        'max_score' => $maxScore,
-                        'attempts_count' => 0,
-                        'latest_submission_id' => null,
-                        'has_analysis' => false,
-                        'analysis_status' => null,
-                        'submitted_late' => false,
-                    ];
-                    continue;
-                }
-
-                $attemptedPairsCount++;
-                $studentAttempted++;
-
-                $bestScore = 0;
-                $hasAccepted = false;
-                $attemptsUntilFirstAccepted = null;
-                /** @var Carbon|null $firstAcceptedAt */
-                $firstAcceptedAt = null;
-                $preferredSubmission = $pairSubs[$attemptsCount - 1];
-                $preferredPriority = -1;
-
-                foreach ($pairSubs as $idx => $sub) {
-                    if ($sub->score > $bestScore) {
-                        $bestScore = $sub->score;
-                    }
-                    if ($sub->status === 'accepted') {
-                        if (! $hasAccepted) {
-                            $hasAccepted = true;
-                            $attemptsUntilFirstAccepted = $idx + 1;
-                            $firstAcceptedAt = $sub->created_at;
-                        }
-                    } else {
-                        $studentTotalFailedSubs++;
-                    }
-
-                    /** @var AiSessionAnalysis|null $analysis */
-                    $analysis = $sub->analysis;
-                    if ($analysis && $analysis->status === 'completed') {
-                        if ($analysis->independence_level === 'low') {
-                            $studentLowIndependence++;
-                        }
-                        foreach ($analysis->weaknesses as $w) {
-                            $studentWeaknessCounts[$w] = ($studentWeaknessCounts[$w] ?? 0) + 1;
-                        }
-                    }
-
-                    // Priority for drill-down click: completed analysis (3) > pending analysis (2) > accepted (1) > latest (0)
-                    $priority = 0;
-                    if ($analysis && $analysis->status === 'completed') {
-                        $priority = 3;
-                    } elseif ($analysis && $analysis->status === 'pending') {
-                        $priority = 2;
-                    } elseif ($sub->status === 'accepted') {
-                        $priority = 1;
-                    }
-
-                    if ($priority >= $preferredPriority) {
-                        $preferredPriority = $priority;
-                        $preferredSubmission = $sub;
-                    }
-                }
-
-                $cellSubmittedLate = $hasAccepted
-                    && $activeDueDate !== null
-                    && $firstAcceptedAt !== null
-                    && $firstAcceptedAt->gt($activeDueDate);
-
-                if ($cellSubmittedLate) {
-                    $studentHasLateCell = true;
-                }
-
-                if ($hasAccepted) {
-                    $solvedPairsCount++;
-                    $studentSolved++;
-                    if ($attemptsUntilFirstAccepted !== null) {
-                        $attemptsToAcceptList[] = $attemptsUntilFirstAccepted;
-                    }
-                    $cellStatus = 'accepted';
-                } elseif ($bestScore > 0) {
-                    $studentFailedOnlyProblems++;
-                    $cellStatus = 'partial';
-                } else {
-                    $studentFailedOnlyProblems++;
-                    $cellStatus = 'failed';
-                }
-
-                $pct = min(100.0, round(($bestScore / max(1, $maxScore)) * 100, 1));
-                $pairScorePercentages[] = $pct;
-                $studentScorePcts[] = $pct;
-
-                /** @var AiSessionAnalysis|null $preferredAnalysis */
-                $preferredAnalysis = $preferredSubmission->analysis;
-
-                $cells[] = [
-                    'problem_id' => $problem->id,
-                    'status' => $cellStatus,
-                    'best_score' => $bestScore,
-                    'max_score' => $maxScore,
-                    'attempts_count' => $attemptsCount,
-                    'latest_submission_id' => $preferredSubmission->id,
-                    'has_analysis' => $preferredAnalysis !== null,
-                    'analysis_status' => $preferredAnalysis?->status,
-                    'submitted_late' => $cellSubmittedLate,
-                ];
-            }
-
-            $studentAvgScore = count($studentScorePcts) > 0
-                ? round(array_sum($studentScorePcts) / count($studentScorePcts), 1)
-                : null;
-
-            $assignmentStatus = null;
-            if ($scope === 'assignment') {
-                if ($problemsCount > 0 && $studentSolved >= $problemsCount) {
-                    $assignmentStatus = $studentHasLateCell ? 'late' : 'on_time';
-                } elseif ($studentAttempted > 0) {
-                    $assignmentStatus = 'in_progress';
-                } else {
-                    $assignmentStatus = 'not_started';
-                }
-            }
-
-            $matrixRows[] = [
-                'student' => [
-                    'id' => $student->id,
-                    'first_name' => $student->first_name,
-                    'last_name' => $student->last_name,
-                    'email' => $student->email,
-                ],
-                'attempted_count' => $studentAttempted,
-                'solved_count' => $studentSolved,
-                'avg_score' => $studentAvgScore,
-                'assignment_status' => $assignmentStatus,
-                'cells' => $cells,
-            ];
-
-            // Evaluate risk flags
-            $reasons = [];
-            if ($studentAttempted > 0 && $studentAvgScore !== null && $studentAvgScore < 50.0) {
-                $reasons[] = "Scor mediu scăzut ({$studentAvgScore}%)";
-            }
-            if ($studentLowIndependence >= 1) {
-                $reasons[] = $studentLowIndependence === 1
-                    ? 'Independență scăzută detectată de AI'
-                    : "Independență scăzută repetată ({$studentLowIndependence} sesiuni)";
-            }
-            if (($studentFailedOnlyProblems >= 2) || ($studentTotalFailedSubs >= 3 && $studentSolved === 0)) {
-                $reasons[] = 'Rată mare de eșec fără rezolvări finalizate';
-            }
-
-            if (count($reasons) > 0) {
-                arsort($studentWeaknessCounts);
-                $studentsAtRisk[] = [
-                    'id' => $student->id,
-                    'first_name' => $student->first_name,
-                    'last_name' => $student->last_name,
-                    'email' => $student->email,
-                    'attempted_count' => $studentAttempted,
-                    'solved_count' => $studentSolved,
-                    'avg_score' => $studentAvgScore ?? 0.0,
-                    'low_independence_count' => $studentLowIndependence,
-                    'top_weaknesses' => array_slice(array_keys($studentWeaknessCounts), 0, 3),
-                    'reasons' => $reasons,
-                ];
-            }
-        }
-
-        usort($studentsAtRisk, function (array $a, array $b): int {
-            if ($a['low_independence_count'] !== $b['low_independence_count']) {
-                return $b['low_independence_count'] <=> $a['low_independence_count'];
-            }
-
-            return $a['avg_score'] <=> $b['avg_score'];
-        });
+        [
+            $matrixRows,
+            $studentsAtRisk,
+            $solvedPairsCount,
+            $attemptedPairsCount,
+            $pairScorePercentages,
+            $attemptsToAcceptList,
+        ] = $this->buildMatrixAndRiskData(
+            students: $students,
+            problems: $problems,
+            byStudentProblem: $byStudentProblem,
+            allProblemMaxScores: $allProblemMaxScores,
+            scope: $scope,
+            activeDueDate: $activeDueDate
+        );
 
         // Compute per-problem statistics
-        $problemStats = [];
-        foreach ($problems as $problem) {
-            $attemptedStudents = 0;
-            $solvedStudents = 0;
-            $attemptsPerStudent = [];
-            $durations = [];
-            /** @var array<string, int> $problemWeaknessCounts */
-            $problemWeaknessCounts = [];
-
-            foreach ($students as $student) {
-                $pairSubs = $byStudentProblem[$student->id][$problem->id] ?? [];
-                if (count($pairSubs) === 0) {
-                    continue;
-                }
-
-                $attemptedStudents++;
-                $attemptsPerStudent[] = count($pairSubs);
-
-                $solved = false;
-                $bestDuration = null;
-
-                foreach ($pairSubs as $sub) {
-                    if ($sub->status === 'accepted') {
-                        $solved = true;
-                        $dur = data_get($sub->telemetry, 'session_duration_sec')
-                            ?? data_get($sub->telemetry, 'session_elapsed_seconds');
-                        if (is_numeric($dur) && (int) $dur > 0) {
-                            $bestDuration = (int) $dur;
-                        }
-                    }
-
-                    /** @var AiSessionAnalysis|null $analysis */
-                    $analysis = $sub->analysis;
-                    if ($analysis && $analysis->status === 'completed') {
-                        foreach ($analysis->weaknesses as $w) {
-                            $problemWeaknessCounts[$w] = ($problemWeaknessCounts[$w] ?? 0) + 1;
-                        }
-                    }
-                }
-
-                if ($solved) {
-                    $solvedStudents++;
-                }
-
-                if ($bestDuration === null) {
-                    $lastSub = $pairSubs[count($pairSubs) - 1];
-                    $dur = data_get($lastSub->telemetry, 'session_duration_sec')
-                        ?? data_get($lastSub->telemetry, 'session_elapsed_seconds');
-                    if (is_numeric($dur) && (int) $dur > 0) {
-                        $bestDuration = (int) $dur;
-                    }
-                }
-
-                if ($bestDuration !== null) {
-                    $durations[] = $bestDuration;
-                }
-            }
-
-            arsort($problemWeaknessCounts);
-
-            $problemStats[] = [
-                'id' => $problem->id,
-                'name' => $problem->name,
-                'difficulty' => $problem->difficulty,
-                'is_public' => (bool) $problem->is_public,
-                'max_score' => $allProblemMaxScores[$problem->id] ?? 100,
-                'attempted_students_count' => $attemptedStudents,
-                'solved_students_count' => $solvedStudents,
-                'pass_rate' => $attemptedStudents > 0
-                    ? round(($solvedStudents / $attemptedStudents) * 100, 1)
-                    : 0.0,
-                'avg_attempts' => count($attemptsPerStudent) > 0
-                    ? round(array_sum($attemptsPerStudent) / count($attemptsPerStudent), 1)
-                    : 0.0,
-                'avg_duration_sec' => count($durations) > 0
-                    ? (int) round(array_sum($durations) / count($durations))
-                    : null,
-                'top_weaknesses' => array_slice(array_keys($problemWeaknessCounts), 0, 2),
-            ];
-        }
+        $problemStats = $this->buildProblemStats(
+            problems: $problems,
+            students: $students,
+            byStudentProblem: $byStudentProblem,
+            allProblemMaxScores: $allProblemMaxScores
+        );
 
         // Compute KPIs
         $totalPairs = $studentsCount * $problemsCount;
@@ -728,79 +446,17 @@ class AnalyticsController extends Controller
             })
             ->get();
 
-        /** @var array<string, Problem> $problemsById */
-        $problemsById = [];
-        /** @var array<string, Carbon|null> $problemMinCreatedAt */
-        $problemMinCreatedAt = [];
-
-        foreach ($classroom->problems as $p) {
-            $problemsById[$p->id] = $p;
-            $problemMinCreatedAt[$p->id] = null;
-        }
-
-        foreach ($studentAssignments as $assignment) {
-            foreach ($assignment->problems as $p) {
-                if (! isset($problemsById[$p->id])) {
-                    $problemsById[$p->id] = $p;
-                    $problemMinCreatedAt[$p->id] = $assignment->created_at;
-                } elseif (
-                    $problemMinCreatedAt[$p->id] !== null
-                    && $assignment->created_at !== null
-                    && $assignment->created_at->lt($problemMinCreatedAt[$p->id])
-                ) {
-                    $problemMinCreatedAt[$p->id] = $assignment->created_at;
-                }
-            }
-        }
+        [$problemsById, $problemMinCreatedAt] = $this->collectUnifiedProblems(
+            $classroom->problems,
+            $studentAssignments
+        );
 
         /** @var Collection<int, Problem> $problems */
         $problems = collect(array_values($problemsById));
         $problemIds = array_keys($problemsById);
 
-        /** @var Collection<int, Submission> $submissions */
-        $submissions = count($problemIds) > 0
-            ? Submission::query()
-                ->with('analysis')
-                ->whereIn('problem_id', $problemIds)
-                ->where('student_id', $student->id)
-                ->orderByDesc('created_at')
-                ->get([
-                    'id',
-                    'problem_id',
-                    'student_id',
-                    'coding_language',
-                    'status',
-                    'score',
-                    'execution_time_ms',
-                    'telemetry',
-                    'created_at',
-                ])
-                ->filter(function (Submission $sub) use ($problemMinCreatedAt): bool {
-                    $minAt = $problemMinCreatedAt[$sub->problem_id] ?? null;
-                    if ($minAt !== null && ($sub->created_at === null || $sub->created_at->lt($minAt))) {
-                        return false;
-                    }
-
-                    return true;
-                })
-                ->values()
-            : collect();
-
-        $totalHintsUsed = count($problemIds) > 0
-            ? (int) TutorSession::query()
-                ->whereIn('problem_id', $problemIds)
-                ->where('student_id', $student->id)
-                ->get(['problem_id', 'hints_given_count', 'created_at'])
-                ->filter(function (TutorSession $ts) use ($problemMinCreatedAt): bool {
-                    $minAt = $problemMinCreatedAt[$ts->problem_id] ?? null;
-                    if ($minAt !== null && ($ts->created_at === null || $ts->created_at->lt($minAt))) {
-                        return false;
-                    }
-
-                    return true;
-                })
-                ->sum('hints_given_count')
-            : 0;
+        $submissions = $this->fetchFilteredStudentSubmissions($student->id, $problemIds, $problemMinCreatedAt);
+        $totalHintsUsed = $this->fetchStudentHintsUsed($student->id, $problemIds, $problemMinCreatedAt);
 
         /** @var array<string, array<int, Submission>> $subsByProblem */
         $subsByProblem = [];
@@ -852,71 +508,10 @@ class AnalyticsController extends Controller
             ];
         }
 
-        $attemptedProblems = 0;
-        $solvedProblems = 0;
-        $scorePcts = [];
-        $problemHistory = [];
-
-        foreach ($problems as $problem) {
-            $rawMax = (int) ($problem->getAttribute('max_score') ?? 0);
-            $maxScore = $rawMax > 0 ? $rawMax : 100;
-            $pairSubs = $subsByProblem[$problem->id] ?? [];
-            $attempts = count($pairSubs);
-
-            if ($attempts === 0) {
-                $problemHistory[] = [
-                    'problem_id' => $problem->id,
-                    'problem_name' => $problem->name,
-                    'difficulty' => $problem->difficulty,
-                    'is_public' => (bool) $problem->is_public,
-                    'status' => 'not_attempted',
-                    'best_score' => null,
-                    'max_score' => $maxScore,
-                    'attempts_count' => 0,
-                    'latest_submission_id' => null,
-                    'last_submitted_at' => null,
-                ];
-                continue;
-            }
-
-            $attemptedProblems++;
-            $bestScore = 0;
-            $hasAccepted = false;
-            $preferredSubmission = $pairSubs[0]; // ordered desc
-
-            foreach ($pairSubs as $sub) {
-                if ($sub->score > $bestScore) {
-                    $bestScore = $sub->score;
-                }
-                if ($sub->status === 'accepted') {
-                    $hasAccepted = true;
-                }
-                /** @var AiSessionAnalysis|null $analysis */
-                $analysis = $sub->analysis;
-                if ($analysis && $analysis->status === 'completed' && ! ($preferredSubmission->analysis && $preferredSubmission->analysis->status === 'completed')) {
-                    $preferredSubmission = $sub;
-                }
-            }
-
-            if ($hasAccepted) {
-                $solvedProblems++;
-            }
-
-            $scorePcts[] = min(100.0, round(($bestScore / max(1, $maxScore)) * 100, 1));
-
-            $problemHistory[] = [
-                'problem_id' => $problem->id,
-                'problem_name' => $problem->name,
-                'difficulty' => $problem->difficulty,
-                'is_public' => (bool) $problem->is_public,
-                'status' => $hasAccepted ? 'accepted' : ($bestScore > 0 ? 'partial' : 'failed'),
-                'best_score' => $bestScore,
-                'max_score' => $maxScore,
-                'attempts_count' => $attempts,
-                'latest_submission_id' => $preferredSubmission->id,
-                'last_submitted_at' => $pairSubs[0]->created_at,
-            ];
-        }
+        [$problemHistory, $attemptedProblems, $solvedProblems, $scorePcts] = $this->buildStudentProblemHistory(
+            $problems,
+            $subsByProblem
+        );
 
         return response()->json([
             'classroom' => $classroom->only(['id', 'name']),
@@ -1298,5 +893,524 @@ class AnalyticsController extends Controller
         });
 
         return array_slice($result, 0, 15);
+    }
+
+    /**
+     * Collect the union of custom classroom problems and problems used in assignments,
+     * tracking the earliest assignment timestamp for catalog problems.
+     *
+     * @param  Collection<int, Problem>  $customProblems
+     * @param  Collection<int, Assignment>  $assignments
+     * @return array{0: array<string, Problem>, 1: array<string, Carbon|null>}
+     */
+    private function collectUnifiedProblems(
+        Collection $customProblems,
+        Collection $assignments
+    ): array {
+        /** @var array<string, Problem> $problemsById */
+        $problemsById = [];
+        /** @var array<string, Carbon|null> $problemMinCreatedAt */
+        $problemMinCreatedAt = [];
+
+        foreach ($customProblems as $p) {
+            $problemsById[$p->id] = $p;
+            $problemMinCreatedAt[$p->id] = null;
+        }
+
+        foreach ($assignments as $assignment) {
+            foreach ($assignment->problems as $p) {
+                if (! isset($problemsById[$p->id])) {
+                    $problemsById[$p->id] = $p;
+                    $problemMinCreatedAt[$p->id] = $assignment->created_at;
+                } elseif (
+                    $problemMinCreatedAt[$p->id] !== null
+                    && $assignment->created_at !== null
+                    && $assignment->created_at->lt($problemMinCreatedAt[$p->id])
+                ) {
+                    $problemMinCreatedAt[$p->id] = $assignment->created_at;
+                }
+            }
+        }
+
+        return [$problemsById, $problemMinCreatedAt];
+    }
+
+    /**
+     * @param  Collection<int, Profile>  $students
+     * @param  Collection<int, Problem>  $problems
+     * @param  array<string, array<string, array<int, Submission>>>  $byStudentProblem
+     * @param  array<string, int>  $allProblemMaxScores
+     * @return array{0: array<int, array<string, mixed>>, 1: array<int, array<string, mixed>>, 2: int, 3: int, 4: array<int, float>, 5: array<int, int>}
+     */
+    private function buildMatrixAndRiskData(
+        Collection $students,
+        Collection $problems,
+        array $byStudentProblem,
+        array $allProblemMaxScores,
+        string $scope,
+        ?Carbon $activeDueDate
+    ): array {
+        $problemsCount = $problems->count();
+        $solvedPairsCount = 0;
+        $attemptedPairsCount = 0;
+        $pairScorePercentages = [];
+        $attemptsToAcceptList = [];
+        $matrixRows = [];
+        $studentsAtRisk = [];
+
+        foreach ($students as $student) {
+            $studentSolved = 0;
+            $studentAttempted = 0;
+            $studentScorePcts = [];
+            $studentFailedOnlyProblems = 0;
+            $studentTotalFailedSubs = 0;
+            $studentLowIndependence = 0;
+            $studentHasLateCell = false;
+            /** @var array<string, int> $studentWeaknessCounts */
+            $studentWeaknessCounts = [];
+            $cells = [];
+
+            foreach ($problems as $problem) {
+                $maxScore = $allProblemMaxScores[$problem->id] ?? 100;
+                $pairSubs = $byStudentProblem[$student->id][$problem->id] ?? [];
+                $attemptsCount = count($pairSubs);
+
+                if ($attemptsCount === 0) {
+                    $cells[] = [
+                        'problem_id' => $problem->id,
+                        'status' => 'not_attempted',
+                        'best_score' => null,
+                        'max_score' => $maxScore,
+                        'attempts_count' => 0,
+                        'latest_submission_id' => null,
+                        'has_analysis' => false,
+                        'analysis_status' => null,
+                        'submitted_late' => false,
+                    ];
+                    continue;
+                }
+
+                $attemptedPairsCount++;
+                $studentAttempted++;
+
+                $bestScore = 0;
+                $hasAccepted = false;
+                $attemptsUntilFirstAccepted = null;
+                /** @var Carbon|null $firstAcceptedAt */
+                $firstAcceptedAt = null;
+                $preferredSubmission = $pairSubs[$attemptsCount - 1];
+                $preferredPriority = -1;
+
+                foreach ($pairSubs as $idx => $sub) {
+                    if ($sub->score > $bestScore) {
+                        $bestScore = $sub->score;
+                    }
+                    if ($sub->status === 'accepted') {
+                        if (! $hasAccepted) {
+                            $hasAccepted = true;
+                            $attemptsUntilFirstAccepted = $idx + 1;
+                            $firstAcceptedAt = $sub->created_at;
+                        }
+                    } else {
+                        $studentTotalFailedSubs++;
+                    }
+
+                    /** @var AiSessionAnalysis|null $analysis */
+                    $analysis = $sub->analysis;
+                    if ($analysis && $analysis->status === 'completed') {
+                        if ($analysis->independence_level === 'low') {
+                            $studentLowIndependence++;
+                        }
+                        foreach ($analysis->weaknesses as $w) {
+                            $studentWeaknessCounts[$w] = ($studentWeaknessCounts[$w] ?? 0) + 1;
+                        }
+                    }
+
+                    $priority = 0;
+                    if ($analysis && $analysis->status === 'completed') {
+                        $priority = 3;
+                    } elseif ($analysis && $analysis->status === 'pending') {
+                        $priority = 2;
+                    } elseif ($sub->status === 'accepted') {
+                        $priority = 1;
+                    }
+
+                    if ($priority >= $preferredPriority) {
+                        $preferredPriority = $priority;
+                        $preferredSubmission = $sub;
+                    }
+                }
+
+                $cellSubmittedLate = $hasAccepted
+                    && $activeDueDate !== null
+                    && $firstAcceptedAt !== null
+                    && $firstAcceptedAt->gt($activeDueDate);
+
+                if ($cellSubmittedLate) {
+                    $studentHasLateCell = true;
+                }
+
+                if ($hasAccepted) {
+                    $solvedPairsCount++;
+                    $studentSolved++;
+                    if ($attemptsUntilFirstAccepted !== null) {
+                        $attemptsToAcceptList[] = $attemptsUntilFirstAccepted;
+                    }
+                    $cellStatus = 'accepted';
+                } elseif ($bestScore > 0) {
+                    $studentFailedOnlyProblems++;
+                    $cellStatus = 'partial';
+                } else {
+                    $studentFailedOnlyProblems++;
+                    $cellStatus = 'failed';
+                }
+
+                $pct = min(100.0, round(($bestScore / max(1, $maxScore)) * 100, 1));
+                $pairScorePercentages[] = $pct;
+                $studentScorePcts[] = $pct;
+
+                /** @var AiSessionAnalysis|null $preferredAnalysis */
+                $preferredAnalysis = $preferredSubmission->analysis;
+
+                $cells[] = [
+                    'problem_id' => $problem->id,
+                    'status' => $cellStatus,
+                    'best_score' => $bestScore,
+                    'max_score' => $maxScore,
+                    'attempts_count' => $attemptsCount,
+                    'latest_submission_id' => $preferredSubmission->id,
+                    'has_analysis' => $preferredAnalysis !== null,
+                    'analysis_status' => $preferredAnalysis?->status,
+                    'submitted_late' => $cellSubmittedLate,
+                ];
+            }
+
+            $studentAvgScore = count($studentScorePcts) > 0
+                ? round(array_sum($studentScorePcts) / count($studentScorePcts), 1)
+                : null;
+
+            $assignmentStatus = null;
+            if ($scope === 'assignment') {
+                if ($problemsCount > 0 && $studentSolved >= $problemsCount) {
+                    $assignmentStatus = $studentHasLateCell ? 'late' : 'on_time';
+                } elseif ($studentAttempted > 0) {
+                    $assignmentStatus = 'in_progress';
+                } else {
+                    $assignmentStatus = 'not_started';
+                }
+            }
+
+            $matrixRows[] = [
+                'student' => [
+                    'id' => $student->id,
+                    'first_name' => $student->first_name,
+                    'last_name' => $student->last_name,
+                    'email' => $student->email,
+                ],
+                'attempted_count' => $studentAttempted,
+                'solved_count' => $studentSolved,
+                'avg_score' => $studentAvgScore,
+                'assignment_status' => $assignmentStatus,
+                'cells' => $cells,
+            ];
+
+            $reasons = [];
+            if ($studentAttempted > 0 && $studentAvgScore !== null && $studentAvgScore < 50.0) {
+                $reasons[] = "Scor mediu scăzut ({$studentAvgScore}%)";
+            }
+            if ($studentLowIndependence >= 1) {
+                $reasons[] = $studentLowIndependence === 1
+                    ? 'Independență scăzută detectată de AI'
+                    : "Independență scăzută repetată ({$studentLowIndependence} sesiuni)";
+            }
+            if (($studentFailedOnlyProblems >= 2) || ($studentTotalFailedSubs >= 3 && $studentSolved === 0)) {
+                $reasons[] = 'Rată mare de eșec fără rezolvări finalizate';
+            }
+
+            if (count($reasons) > 0) {
+                arsort($studentWeaknessCounts);
+                $studentsAtRisk[] = [
+                    'id' => $student->id,
+                    'first_name' => $student->first_name,
+                    'last_name' => $student->last_name,
+                    'email' => $student->email,
+                    'attempted_count' => $studentAttempted,
+                    'solved_count' => $studentSolved,
+                    'avg_score' => $studentAvgScore ?? 0.0,
+                    'low_independence_count' => $studentLowIndependence,
+                    'top_weaknesses' => array_slice(array_keys($studentWeaknessCounts), 0, 3),
+                    'reasons' => $reasons,
+                ];
+            }
+        }
+
+        usort($studentsAtRisk, function (array $a, array $b): int {
+            if ($a['low_independence_count'] !== $b['low_independence_count']) {
+                return $b['low_independence_count'] <=> $a['low_independence_count'];
+            }
+
+            return $a['avg_score'] <=> $b['avg_score'];
+        });
+
+        return [
+            $matrixRows,
+            $studentsAtRisk,
+            $solvedPairsCount,
+            $attemptedPairsCount,
+            $pairScorePercentages,
+            $attemptsToAcceptList,
+        ];
+    }
+
+    /**
+     * @param  Collection<int, Problem>  $problems
+     * @param  Collection<int, Profile>  $students
+     * @param  array<string, array<string, array<int, Submission>>>  $byStudentProblem
+     * @param  array<string, int>  $allProblemMaxScores
+     * @return array<int, array<string, mixed>>
+     */
+    private function buildProblemStats(
+        Collection $problems,
+        Collection $students,
+        array $byStudentProblem,
+        array $allProblemMaxScores
+    ): array {
+        $problemStats = [];
+
+        foreach ($problems as $problem) {
+            $attemptedStudents = 0;
+            $solvedStudents = 0;
+            $attemptsPerStudent = [];
+            $durations = [];
+            /** @var array<string, int> $problemWeaknessCounts */
+            $problemWeaknessCounts = [];
+
+            foreach ($students as $student) {
+                $pairSubs = $byStudentProblem[$student->id][$problem->id] ?? [];
+                if (count($pairSubs) === 0) {
+                    continue;
+                }
+
+                $attemptedStudents++;
+                $attemptsPerStudent[] = count($pairSubs);
+
+                $solved = false;
+                $bestDuration = null;
+
+                foreach ($pairSubs as $sub) {
+                    if ($sub->status === 'accepted') {
+                        $solved = true;
+                        $dur = data_get($sub->telemetry, 'session_duration_sec')
+                            ?? data_get($sub->telemetry, 'session_elapsed_seconds');
+                        if (is_numeric($dur) && (int) $dur > 0) {
+                            $bestDuration = (int) $dur;
+                        }
+                    }
+
+                    /** @var AiSessionAnalysis|null $analysis */
+                    $analysis = $sub->analysis;
+                    if ($analysis && $analysis->status === 'completed') {
+                        foreach ($analysis->weaknesses as $w) {
+                            $problemWeaknessCounts[$w] = ($problemWeaknessCounts[$w] ?? 0) + 1;
+                        }
+                    }
+                }
+
+                if ($solved) {
+                    $solvedStudents++;
+                }
+
+                if ($bestDuration === null) {
+                    $lastSub = $pairSubs[count($pairSubs) - 1];
+                    $dur = data_get($lastSub->telemetry, 'session_duration_sec')
+                        ?? data_get($lastSub->telemetry, 'session_elapsed_seconds');
+                    if (is_numeric($dur) && (int) $dur > 0) {
+                        $bestDuration = (int) $dur;
+                    }
+                }
+
+                if ($bestDuration !== null) {
+                    $durations[] = $bestDuration;
+                }
+            }
+
+            arsort($problemWeaknessCounts);
+
+            $problemStats[] = [
+                'id' => $problem->id,
+                'name' => $problem->name,
+                'difficulty' => $problem->difficulty,
+                'is_public' => (bool) $problem->is_public,
+                'max_score' => $allProblemMaxScores[$problem->id] ?? 100,
+                'attempted_students_count' => $attemptedStudents,
+                'solved_students_count' => $solvedStudents,
+                'pass_rate' => $attemptedStudents > 0
+                    ? round(($solvedStudents / $attemptedStudents) * 100, 1)
+                    : 0.0,
+                'avg_attempts' => count($attemptsPerStudent) > 0
+                    ? round(array_sum($attemptsPerStudent) / count($attemptsPerStudent), 1)
+                    : 0.0,
+                'avg_duration_sec' => count($durations) > 0
+                    ? (int) round(array_sum($durations) / count($durations))
+                    : null,
+                'top_weaknesses' => array_slice(array_keys($problemWeaknessCounts), 0, 2),
+            ];
+        }
+
+        return $problemStats;
+    }
+
+    /**
+     * @param  array<int, string>  $problemIds
+     * @param  array<string, Carbon|null>  $problemMinCreatedAt
+     * @return Collection<int, Submission>
+     */
+    private function fetchFilteredStudentSubmissions(
+        string $studentId,
+        array $problemIds,
+        array $problemMinCreatedAt
+    ): Collection {
+        if (count($problemIds) === 0) {
+            return collect();
+        }
+
+        /** @var Collection<int, Submission> $rawSubmissions */
+        $rawSubmissions = Submission::query()
+            ->with('analysis')
+            ->whereIn('problem_id', $problemIds)
+            ->where('student_id', $studentId)
+            ->orderByDesc('created_at')
+            ->get([
+                'id',
+                'problem_id',
+                'student_id',
+                'coding_language',
+                'status',
+                'score',
+                'execution_time_ms',
+                'telemetry',
+                'created_at',
+            ]);
+
+        /** @var array<int, Submission> $filtered */
+        $filtered = [];
+        foreach ($rawSubmissions as $sub) {
+            $minAt = $problemMinCreatedAt[$sub->problem_id] ?? null;
+            if ($minAt !== null && ($sub->created_at === null || $sub->created_at->lt($minAt))) {
+                continue;
+            }
+            $filtered[] = $sub;
+        }
+
+        return collect($filtered);
+    }
+
+    /**
+     * @param  array<int, string>  $problemIds
+     * @param  array<string, Carbon|null>  $problemMinCreatedAt
+     */
+    private function fetchStudentHintsUsed(
+        string $studentId,
+        array $problemIds,
+        array $problemMinCreatedAt
+    ): int {
+        if (count($problemIds) === 0) {
+            return 0;
+        }
+
+        /** @var Collection<int, TutorSession> $sessions */
+        $sessions = TutorSession::query()
+            ->whereIn('problem_id', $problemIds)
+            ->where('student_id', $studentId)
+            ->get(['problem_id', 'hints_given_count', 'created_at']);
+
+        $totalHints = 0;
+        foreach ($sessions as $ts) {
+            $minAt = $problemMinCreatedAt[$ts->problem_id] ?? null;
+            if ($minAt !== null && ($ts->created_at === null || $ts->created_at->lt($minAt))) {
+                continue;
+            }
+            $totalHints += (int) $ts->hints_given_count;
+        }
+
+        return $totalHints;
+    }
+
+    /**
+     * @param  Collection<int, Problem>  $problems
+     * @param  array<string, array<int, Submission>>  $subsByProblem
+     * @return array{0: array<int, array<string, mixed>>, 1: int, 2: int, 3: array<int, float>}
+     */
+    private function buildStudentProblemHistory(
+        Collection $problems,
+        array $subsByProblem
+    ): array {
+        $attemptedProblems = 0;
+        $solvedProblems = 0;
+        $scorePcts = [];
+        $problemHistory = [];
+
+        foreach ($problems as $problem) {
+            $rawMax = (int) ($problem->getAttribute('max_score') ?? 0);
+            $maxScore = $rawMax > 0 ? $rawMax : 100;
+            $pairSubs = $subsByProblem[$problem->id] ?? [];
+            $attempts = count($pairSubs);
+
+            if ($attempts === 0) {
+                $problemHistory[] = [
+                    'problem_id' => $problem->id,
+                    'problem_name' => $problem->name,
+                    'difficulty' => $problem->difficulty,
+                    'is_public' => (bool) $problem->is_public,
+                    'status' => 'not_attempted',
+                    'best_score' => null,
+                    'max_score' => $maxScore,
+                    'attempts_count' => 0,
+                    'latest_submission_id' => null,
+                    'last_submitted_at' => null,
+                ];
+                continue;
+            }
+
+            $attemptedProblems++;
+            $bestScore = 0;
+            $hasAccepted = false;
+            $preferredSubmission = $pairSubs[0];
+
+            foreach ($pairSubs as $sub) {
+                if ($sub->score > $bestScore) {
+                    $bestScore = $sub->score;
+                }
+                if ($sub->status === 'accepted') {
+                    $hasAccepted = true;
+                }
+                /** @var AiSessionAnalysis|null $analysis */
+                $analysis = $sub->analysis;
+                if ($analysis && $analysis->status === 'completed' && ! ($preferredSubmission->analysis && $preferredSubmission->analysis->status === 'completed')) {
+                    $preferredSubmission = $sub;
+                }
+            }
+
+            if ($hasAccepted) {
+                $solvedProblems++;
+            }
+
+            $scorePcts[] = min(100.0, round(($bestScore / max(1, $maxScore)) * 100, 1));
+
+            $problemHistory[] = [
+                'problem_id' => $problem->id,
+                'problem_name' => $problem->name,
+                'difficulty' => $problem->difficulty,
+                'is_public' => (bool) $problem->is_public,
+                'status' => $hasAccepted ? 'accepted' : ($bestScore > 0 ? 'partial' : 'failed'),
+                'best_score' => $bestScore,
+                'max_score' => $maxScore,
+                'attempts_count' => $attempts,
+                'latest_submission_id' => $preferredSubmission->id,
+                'last_submitted_at' => $pairSubs[0]->created_at,
+            ];
+        }
+
+        return [$problemHistory, $attemptedProblems, $solvedProblems, $scorePcts];
     }
 }

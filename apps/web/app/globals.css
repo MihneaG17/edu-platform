@@ -261,6 +261,14 @@ html.dark .recharts-default-tooltip {
   border-color: #3f3f46 !important;
   color: #f4f4f5 !important;
 }
+html.dark .recharts-tooltip-label {
+  color: #ffffff !important;
+}
+html.dark .recharts-tooltip-item[style*="rgb(0, 0, 0)"],
+html.dark .recharts-tooltip-item[style*="#000"],
+html.dark .analytics-light-tooltip .recharts-tooltip-item {
+  color: #ffffff !important;
+}
 html.dark .recharts-tooltip-cursor {
   fill: rgba(255, 255, 255, 0.05) !important;
 }

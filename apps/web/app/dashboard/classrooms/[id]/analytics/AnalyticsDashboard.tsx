@@ -727,6 +727,7 @@ export default function AnalyticsDashboard({
                       tick={{ fontSize: 11, fill: '#27272a' }}
                     />
                     <Tooltip
+                      wrapperClassName="analytics-light-tooltip"
                       formatter={(value) => [`${String(value ?? 0)}% din elevi`, 'Impact']}
                       contentStyle={{
                         borderRadius: '0.5rem',
@@ -788,6 +789,7 @@ export default function AnalyticsDashboard({
                         ))}
                       </Pie>
                       <Tooltip
+                        wrapperClassName="analytics-light-tooltip"
                         formatter={(value, name) => [`${String(value ?? 0)} submisii`, String(name ?? '')]}
                         contentStyle={{
                           borderRadius: '0.5rem',

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
@@ -11,6 +12,7 @@ use InvalidArgumentException;
 class CodeRunnerService
 {
     private const MAX_OUTPUT_BYTES = 65536;
+    private const MEMORY_MARKER_PREFIX = '__SANDBOX_MEM_BYTES__=';
 
     /**
      * Evaluate source code against a collection of TestCase models inside isolated Docker containers.
@@ -38,6 +40,7 @@ class CodeRunnerService
 
         $workDir = storage_path('app/sandbox/' . Str::uuid()->toString());
         File::ensureDirectoryExists($workDir);
+        @chmod($workDir, 0777);
 
         try {
             File::put($workDir . DIRECTORY_SEPARATOR . $config['filename'], $sourceCode);
@@ -60,6 +63,7 @@ class CodeRunnerService
 
             $totalScore = 0;
             $maxExecutionMs = 0;
+            $maxMemoryKb = null;
             $overallStatus = 'accepted';
             $results = [];
 
@@ -74,6 +78,12 @@ class CodeRunnerService
                 );
 
                 $maxExecutionMs = max($maxExecutionMs, $exec['execution_time_ms']);
+                if ($exec['memory_used_kb'] !== null) {
+                    $maxMemoryKb = $maxMemoryKb === null
+                        ? $exec['memory_used_kb']
+                        : max($maxMemoryKb, $exec['memory_used_kb']);
+                }
+
                 $actualOutput = $this->normalizeOutput($exec['stdout']);
                 $expectedOutput = $this->normalizeOutput($tc->expected_output);
 
@@ -99,6 +109,7 @@ class CodeRunnerService
                     'points_earned' => $testStatus === 'passed' ? (int) $tc->points_weight : 0,
                     'points_weight' => (int) $tc->points_weight,
                     'execution_time_ms' => $exec['execution_time_ms'],
+                    'memory_used_kb' => $exec['memory_used_kb'],
                 ];
 
                 if (! $tc->is_hidden) {
@@ -118,7 +129,7 @@ class CodeRunnerService
                 'score' => $totalScore,
                 'max_score' => $maxScore,
                 'execution_time_ms' => $maxExecutionMs,
-                'memory_used_kb' => null,
+                'memory_used_kb' => $maxMemoryKb,
                 'compiler_output' => null,
                 'results' => $results,
             ];
@@ -133,6 +144,7 @@ class CodeRunnerService
      * @return array{
      *     status: string,
      *     execution_time_ms: int,
+     *     memory_used_kb: ?int,
      *     compiler_output: ?string,
      *     stdout: string,
      *     stderr: string
@@ -149,6 +161,7 @@ class CodeRunnerService
 
         $workDir = storage_path('app/sandbox/' . Str::uuid()->toString());
         File::ensureDirectoryExists($workDir);
+        @chmod($workDir, 0777);
 
         try {
             File::put($workDir . DIRECTORY_SEPARATOR . $config['filename'], $sourceCode);
@@ -158,6 +171,7 @@ class CodeRunnerService
                 return [
                     'status' => 'compilation_error',
                     'execution_time_ms' => 0,
+                    'memory_used_kb' => null,
                     'compiler_output' => $compileError,
                     'stdout' => '',
                     'stderr' => '',
@@ -185,6 +199,7 @@ class CodeRunnerService
             return [
                 'status' => $status,
                 'execution_time_ms' => $exec['execution_time_ms'],
+                'memory_used_kb' => $exec['memory_used_kb'],
                 'compiler_output' => null,
                 'stdout' => $this->normalizeOutput($exec['stdout']),
                 'stderr' => $exec['stderr'],
@@ -192,6 +207,81 @@ class CodeRunnerService
         } finally {
             File::deleteDirectory($workDir);
         }
+    }
+
+    /**
+     * Build the hardened Docker compile command.
+     *
+     * @param  array{image: string, filename: string, compile_cmd: ?array<int, string>, run_cmd: array<int, string>}  $config
+     * @return array<int, string>
+     */
+    public function buildCompileCommand(string $workDir, array $config): array
+    {
+        return [
+            'docker',
+            'run',
+            '--rm',
+            '--network=none',
+            '--memory=256m',
+            '--cpus=1',
+            '--pids-limit=64',
+            '--user',
+            '65534:65534',
+            '--cap-drop=ALL',
+            '--security-opt=no-new-privileges',
+            '-v',
+            "{$workDir}:/workspace",
+            '-w',
+            '/workspace',
+            $config['image'],
+            ...($config['compile_cmd'] ?? []),
+        ];
+    }
+
+    /**
+     * Build the hardened Docker execution command with cgroup peak memory capture.
+     *
+     * @param  array{image: string, filename: string, compile_cmd: ?array<int, string>, run_cmd: array<int, string>}  $config
+     * @return array<int, string>
+     */
+    public function buildRunCommand(
+        string $workDir,
+        array $config,
+        string $timeoutSeconds,
+        int $memoryLimitMb
+    ): array {
+        $escapedRunCmd = implode(' ', array_map('escapeshellarg', $config['run_cmd']));
+        $shellScript = sprintf(
+            'timeout %ss %s; code=$?; mem=$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes 2>/dev/null || echo 0); printf "\n%s%%s\n" "$mem" >&2; exit $code',
+            $timeoutSeconds,
+            $escapedRunCmd,
+            self::MEMORY_MARKER_PREFIX
+        );
+
+        return [
+            'docker',
+            'run',
+            '--rm',
+            '-i',
+            '--network=none',
+            "--memory={$memoryLimitMb}m",
+            "--memory-swap={$memoryLimitMb}m",
+            '--cpus=0.5',
+            '--pids-limit=32',
+            '--read-only',
+            '--user',
+            '65534:65534',
+            '--cap-drop=ALL',
+            '--security-opt=no-new-privileges',
+            '-v',
+            "{$workDir}:/workspace:ro",
+            '-w',
+            '/workspace',
+            $config['image'],
+            'sh',
+            '-c',
+            $shellScript,
+        ];
     }
 
     /**
@@ -203,21 +293,11 @@ class CodeRunnerService
             return null;
         }
 
-        $compileResult = Process::timeout(15)->run([
-            'docker',
-            'run',
-            '--rm',
-            '--network=none',
-            '--memory=256m',
-            '--cpus=1',
-            '--pids-limit=64',
-            '-v',
-            "{$workDir}:/workspace",
-            '-w',
-            '/workspace',
-            $config['image'],
-            ...$config['compile_cmd'],
-        ]);
+        try {
+            $compileResult = Process::timeout(15)->run($this->buildCompileCommand($workDir, $config));
+        } catch (ProcessTimedOutException) {
+            return 'Eroare: compilarea a depășit limita de timp (15s).';
+        }
 
         if (! $compileResult->successful()) {
             $raw = trim($compileResult->errorOutput() ?: $compileResult->output());
@@ -230,7 +310,7 @@ class CodeRunnerService
 
     /**
      * @param  array{image: string, filename: string, compile_cmd: ?array<int, string>, run_cmd: array<int, string>}  $config
-     * @return array{exit_code: int, stdout: string, stderr: string, execution_time_ms: int}
+     * @return array{exit_code: int, stdout: string, stderr: string, execution_time_ms: int, memory_used_kb: ?int}
      */
     private function executeSingleRun(
         string $workDir,
@@ -242,37 +322,51 @@ class CodeRunnerService
     ): array {
         $startedAt = microtime(true);
 
-        $runResult = Process::timeout($hostTimeout)
-            ->input($stdin)
-            ->run([
-                'docker',
-                'run',
-                '--rm',
-                '-i',
-                '--network=none',
-                "--memory={$memoryLimitMb}m",
-                "--memory-swap={$memoryLimitMb}m",
-                '--cpus=0.5',
-                '--pids-limit=32',
-                '--read-only',
-                '-v',
-                "{$workDir}:/workspace:ro",
-                '-w',
-                '/workspace',
-                $config['image'],
-                'timeout',
-                "{$timeoutSeconds}s",
-                ...$config['run_cmd'],
-            ]);
+        try {
+            $runResult = Process::timeout($hostTimeout)
+                ->input($stdin)
+                ->run($this->buildRunCommand($workDir, $config, $timeoutSeconds, $memoryLimitMb));
+        } catch (ProcessTimedOutException) {
+            $elapsedMs = (int) round((microtime(true) - $startedAt) * 1000);
+
+            return [
+                'exit_code' => 124,
+                'stdout' => '',
+                'stderr' => 'Limita de timp a fost depășită (host timeout).',
+                'execution_time_ms' => $elapsedMs,
+                'memory_used_kb' => null,
+            ];
+        }
 
         $elapsedMs = (int) round((microtime(true) - $startedAt) * 1000);
+        [$cleanStderr, $memoryUsedKb] = $this->extractMemoryMetric($runResult->errorOutput());
 
         return [
             'exit_code' => (int) ($runResult->exitCode() ?? 1),
             'stdout' => $this->capOutput($runResult->output()),
-            'stderr' => $this->capOutput(trim($runResult->errorOutput())),
+            'stderr' => $this->capOutput(trim($cleanStderr)),
             'execution_time_ms' => $elapsedMs,
+            'memory_used_kb' => $memoryUsedKb,
         ];
+    }
+
+    /**
+     * Extract cgroup peak memory marker from stderr and return [cleanStderr, memoryUsedKb].
+     *
+     * @return array{0: string, 1: ?int}
+     */
+    private function extractMemoryMetric(string $rawStderr): array
+    {
+        $pattern = '/\r?\n?' . preg_quote(self::MEMORY_MARKER_PREFIX, '/') . '(\d+)\s*$/';
+        if (preg_match($pattern, $rawStderr, $matches) === 1) {
+            $bytes = (int) $matches[1];
+            $cleanStderr = preg_replace($pattern, '', $rawStderr) ?? $rawStderr;
+            $kb = $bytes > 0 ? (int) round($bytes / 1024) : null;
+
+            return [$cleanStderr, $kb];
+        }
+
+        return [$rawStderr, null];
     }
 
     /**

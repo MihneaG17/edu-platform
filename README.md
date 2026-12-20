@@ -132,6 +132,15 @@ pnpm --filter web dev
 
 Aplicația web va fi disponibilă la `http://localhost:3000`, iar API-ul Laravel la `http://127.0.0.1:8000/api/health`.
 
+### 6. Pornire unificată cu Docker Compose (Demo Reproductibil)
+
+Pentru demo complet (`web`, `api`, `queue-worker`, `redis`), după configurarea `apps/api/.env` și `apps/web/.env.local`:
+
+```bash
+# Din rădăcina edu-platform/
+docker compose up --build
+```
+
 ---
 
 ## Teste și Verificări
@@ -140,6 +149,12 @@ Aplicația web va fi disponibilă la `http://localhost:3000`, iar API-ul Laravel
 # Teste automate backend (PHPUnit)
 cd apps/api
 php artisan test
+
+# Benchmark & teste de securitate Sandbox Docker (TLE, OOM, fork bomb, rețea, FS read-only)
+php artisan sandbox:benchmark
+
+# Export JSON al benchmark-ului pentru tabelele din lucrarea de licență
+php artisan sandbox:benchmark --json
 
 # Type-check & lint frontend
 pnpm --filter web check-types

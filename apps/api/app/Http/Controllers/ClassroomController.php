@@ -181,10 +181,51 @@ class ClassroomController extends Controller
                 return response()->json(['message' => 'Nu ești înscris în această clasă.'], 403);
             }
         }
-        return response()->json([
+        $payload = [
             'viewer_role' => $profile->role,
             'classroom' => $classroom,
-        ]);
+        ];
+
+        if ($request->boolean('include_workspace')) {
+            $assignmentsData = app(AssignmentController::class)
+                ->index($request, $id)
+                ->getData(true);
+
+            $materials = ClassroomMaterial::query()
+                ->withCount('chunks')
+                ->where('classroom_id', $classroom->id)
+                ->orderByDesc('created_at')
+                ->get(['id', 'classroom_id', 'title', 'content_text', 'created_at']);
+
+            $catalogProblems = [];
+            if ($profile->role === 'teacher') {
+                $publicProblems = Problem::query()
+                    ->with(['lesson.chapter.grade'])
+                    ->where('is_public', true)
+                    ->orderBy('created_at')
+                    ->get(['id', 'lesson_id', 'name', 'difficulty']);
+
+                foreach ($publicProblems as $p) {
+                    $catalogProblems[] = [
+                        'id' => $p->id,
+                        'name' => $p->name,
+                        'difficulty' => $p->difficulty,
+                        'lesson' => $p->lesson ? [
+                            'slug' => $p->lesson->slug,
+                            'title' => $p->lesson->title,
+                            'chapter' => $p->lesson->chapter?->title,
+                            'grade' => $p->lesson->chapter?->grade?->title,
+                        ] : null,
+                    ];
+                }
+            }
+
+            $payload['assignments'] = $assignmentsData['assignments'] ?? [];
+            $payload['materials'] = $materials;
+            $payload['catalog_problems'] = $catalogProblems;
+        }
+
+        return response()->json($payload);
     }
 
     public function destroy(Request $request, string $id): JsonResponse

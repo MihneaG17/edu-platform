@@ -38,18 +38,13 @@ export default async function ClassroomDetailPage(props: {
         redirect('/login')
     }
 
-    const [classroomRes, assignmentsRes, materialsRes] = await Promise.all([
-        fetchLaravelApi<{
-            viewer_role?: string
-            classroom: ClassroomDetail
-        }>(`/api/classrooms/${id}`).catch(() => null),
-        fetchLaravelApi<{ assignments: AssignmentRecord[] }>(
-            `/api/classrooms/${id}/assignments`
-        ).catch(() => ({ assignments: [] })),
-        fetchLaravelApi<{ materials: ClassroomMaterialRecord[] }>(
-            `/api/classrooms/${id}/materials`
-        ).catch(() => ({ materials: [] })),
-    ])
+    const classroomRes = await fetchLaravelApi<{
+        viewer_role?: string
+        classroom: ClassroomDetail
+        assignments?: AssignmentRecord[]
+        materials?: ClassroomMaterialRecord[]
+        catalog_problems?: CatalogProblemOption[]
+    }>(`/api/classrooms/${id}?include_workspace=1`).catch(() => null)
 
     if (!classroomRes) {
         redirect('/dashboard?error=' + encodeURIComponent('Nu ai acces la aceasta clasa'))
@@ -57,18 +52,13 @@ export default async function ClassroomDetailPage(props: {
 
     const isTeacher = classroomRes.viewer_role === 'teacher'
     const classroom = classroomRes.classroom
+    const assignments = classroomRes.assignments ?? []
+    const materials = classroomRes.materials ?? []
+    const catalogProblems = classroomRes.catalog_problems ?? []
     const teacherName = [classroom.teacher?.first_name, classroom.teacher?.last_name]
         .filter(Boolean)
         .join(' ')
         .trim()
-
-    let catalogProblems: CatalogProblemOption[] = []
-    if (isTeacher) {
-        const catRes = await fetchLaravelApi<{ problems: CatalogProblemOption[] }>(
-            '/api/catalog/problems'
-        ).catch(() => ({ problems: [] }))
-        catalogProblems = catRes.problems
-    }
 
     return (
         <div>
@@ -125,8 +115,8 @@ export default async function ClassroomDetailPage(props: {
                     isTeacher={isTeacher}
                     problems={classroom.problems}
                     students={classroom.students ?? []}
-                    assignments={assignmentsRes.assignments}
-                    materials={materialsRes.materials}
+                    assignments={assignments}
+                    materials={materials}
                     catalogProblems={catalogProblems}
                 />
             </main>

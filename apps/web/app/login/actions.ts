@@ -1,35 +1,33 @@
 'use server'
 
-import { revalidatePath } from 'next/cache'
-import { redirect } from 'next/navigation'
 import { createClient } from '../../utils/supabase/server'
 
-export async function login(formData: FormData) {
-    const supabase = await createClient();
+export async function loginAction(payload: {
+  email: string
+  password: string
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const email = payload.email.trim()
+  const password = payload.password.trim()
 
-    const email = (formData.get('email') as string | null)?.trim() ?? ''
-    const password = (formData.get('password') as string | null)?.trim() ?? ''
+  if (!email || !password) {
+    return { ok: false, error: 'Te rugăm să introduci email-ul și parola.' }
+  }
 
-    if (!email || !password) {
-        redirect('/login?message=' + encodeURIComponent('Te rugăm să introduci email-ul și parola.'))
-    }
+  const supabase = await createClient()
+  const { error } = await supabase.auth.signInWithPassword({
+    email,
+    password,
+  })
 
-    const { error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-    })
+  if (error) {
+    return { ok: false, error: 'Email sau parolă incorectă.' }
+  }
 
-    if (error) {
-        redirect('/login?message=' + encodeURIComponent('Email sau parolă incorectă.'))
-    }
-
-    revalidatePath('/', 'layout')
-    redirect('/dashboard')
+  return { ok: true }
 }
 
-export async function signout() {
-    const supabase = await createClient()
-    await supabase.auth.signOut()
-    revalidatePath('/', 'layout')
-    redirect('/login')
+export async function signoutAction(): Promise<{ ok: true }> {
+  const supabase = await createClient()
+  await supabase.auth.signOut()
+  return { ok: true }
 }

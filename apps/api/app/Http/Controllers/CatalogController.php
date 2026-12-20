@@ -109,9 +109,39 @@ class CatalogController extends Controller
             ];
         }
 
-        return response()->json([
+        $payload = [
             'grades' => $tree,
-        ]);
+        ];
+
+        if ($request->boolean('include_problems')) {
+            $problemsFlat = [];
+            foreach ($grades as $grade) {
+                foreach ($grade->chapters as $chapter) {
+                    foreach ($chapter->lessons as $lesson) {
+                        foreach ($lesson->problems as $p) {
+                            $problemsFlat[] = [
+                                'id' => $p->id,
+                                'name' => $p->name,
+                                'difficulty' => $p->difficulty,
+                                'concept_tags' => $p->concept_tags ?? [],
+                                'solved' => isset($solvedLookup[$p->id]),
+                                'lesson' => [
+                                    'slug' => $lesson->slug,
+                                    'title' => $lesson->title,
+                                    'chapter' => $chapter->title,
+                                    'chapter_slug' => $chapter->slug,
+                                    'grade' => $grade->title,
+                                    'grade_slug' => $grade->slug,
+                                ],
+                            ];
+                        }
+                    }
+                }
+            }
+            $payload['problems'] = $problemsFlat;
+        }
+
+        return response()->json($payload);
     }
 
     public function lesson(Request $request, string $slug): JsonResponse

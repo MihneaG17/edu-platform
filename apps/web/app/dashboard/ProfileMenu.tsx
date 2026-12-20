@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
-import { signout } from '../login/actions'
+import { signoutAction } from '../login/actions'
 
 export type ProfileMenuUser = {
   firstName: string | null
@@ -32,7 +32,18 @@ function getInitials(firstName: string | null, lastName: string | null, email: s
 
 export default function ProfileMenu({ user }: { user: ProfileMenuUser }) {
   const [open, setOpen] = useState(false)
+  const [isSigningOut, setIsSigningOut] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
+
+  async function handleSignout() {
+    if (isSigningOut) return
+    setIsSigningOut(true)
+    try {
+      await signoutAction()
+    } finally {
+      window.location.assign('/login')
+    }
+  }
 
   const isTeacher = user.role === 'teacher'
   const fullName =
@@ -126,6 +137,7 @@ export default function ProfileMenu({ user }: { user: ProfileMenuUser }) {
           <div className="p-1.5">
             <Link
               href="/dashboard/profile"
+              prefetch={false}
               role="menuitem"
               onClick={() => setOpen(false)}
               className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
@@ -139,6 +151,7 @@ export default function ProfileMenu({ user }: { user: ProfileMenuUser }) {
 
             <Link
               href="/dashboard/profile?edit=1"
+              prefetch={false}
               role="menuitem"
               onClick={() => setOpen(false)}
               className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
@@ -152,6 +165,7 @@ export default function ProfileMenu({ user }: { user: ProfileMenuUser }) {
 
             <Link
               href="/dashboard"
+              prefetch={false}
               role="menuitem"
               onClick={() => setOpen(false)}
               className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
@@ -167,6 +181,7 @@ export default function ProfileMenu({ user }: { user: ProfileMenuUser }) {
 
             <Link
               href="/catalog"
+              prefetch={false}
               role="menuitem"
               onClick={() => setOpen(false)}
               className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
@@ -180,20 +195,20 @@ export default function ProfileMenu({ user }: { user: ProfileMenuUser }) {
           </div>
 
           <div className="border-t border-zinc-100 p-1.5">
-            <form action={signout}>
-              <button
-                type="submit"
-                role="menuitem"
-                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50"
-              >
-                <svg className="h-4 w-4 text-rose-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
-                  <polyline points="16 17 21 12 16 7" />
-                  <line x1="21" y1="12" x2="9" y2="12" />
-                </svg>
-                Deconectare
-              </button>
-            </form>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={isSigningOut}
+              onClick={() => void handleSignout()}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-60"
+            >
+              <svg className="h-4 w-4 text-rose-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" y1="12" x2="9" y2="12" />
+              </svg>
+              {isSigningOut ? 'Se deconectează...' : 'Deconectare'}
+            </button>
           </div>
         </div>
       )}

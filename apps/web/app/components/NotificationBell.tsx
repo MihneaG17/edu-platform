@@ -1,12 +1,8 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  getNotificationsAction,
-  type AssignmentNotification,
-} from './notificationsAction'
+import type { AssignmentNotification, NotificationsPayload } from './notificationsAction'
 
 const READ_NOTIFICATIONS_STORAGE_KEY = 'edu_read_notifications'
 
@@ -30,7 +26,6 @@ function saveReadIds(ids: string[]) {
 }
 
 export default function NotificationBell({ isTeacher }: { isTeacher: boolean }) {
-  const pathname = usePathname()
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [notifications, setNotifications] = useState<AssignmentNotification[]>([])
@@ -49,22 +44,37 @@ export default function NotificationBell({ isTeacher }: { isTeacher: boolean }) 
   const loadNotifications = useCallback(async () => {
     if (isTeacher) return
     setLoading(true)
-    const data = await getNotificationsAction()
-    setNotifications(data.notifications)
-    setLoading(false)
+    try {
+      const res = await fetch('/api/notifications', { cache: 'no-store' })
+      if (res.ok) {
+        const data = (await res.json()) as NotificationsPayload
+        setNotifications(data.notifications ?? [])
+      }
+    } catch {
+      // Ignore transient notification fetch errors
+    } finally {
+      setLoading(false)
+    }
   }, [isTeacher])
 
   useEffect(() => {
     if (isTeacher) return
     let active = true
-    void getNotificationsAction().then((data) => {
-      if (!active) return
-      setNotifications(data.notifications)
-    })
+    const timer = window.setTimeout(() => {
+      void fetch('/api/notifications', { cache: 'no-store' })
+        .then((res) => (res.ok ? (res.json() as Promise<NotificationsPayload>) : null))
+        .then((data) => {
+          if (!active || !data) return
+          setNotifications(data.notifications ?? [])
+        })
+        .catch(() => {})
+    }, 350)
+
     return () => {
       active = false
+      window.clearTimeout(timer)
     }
-  }, [isTeacher, pathname])
+  }, [isTeacher])
 
   function markAllAsRead() {
     const merged = Array.from(new Set([...readIds, ...notifications.map((n) => n.id)]))

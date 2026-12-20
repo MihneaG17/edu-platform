@@ -10,12 +10,12 @@ export default async function CatalogPage() {
   let apiError: string | null = null
 
   try {
-    const [catalogData, problemsData] = await Promise.all([
-      fetchLaravelApi<{ grades: CatalogGrade[] }>('/api/catalog'),
-      fetchLaravelApi<{ problems: CatalogProblemItem[] }>('/api/catalog/problems'),
-    ])
-    grades = catalogData.grades
-    problems = problemsData.problems
+    const data = await fetchLaravelApi<{
+      grades: CatalogGrade[]
+      problems?: CatalogProblemItem[]
+    }>('/api/catalog?include_problems=1')
+    grades = data.grades
+    problems = data.problems ?? []
   } catch {
     apiError = 'Nu s-a putut încărca catalogul public. Verifică API-ul Laravel.'
   }

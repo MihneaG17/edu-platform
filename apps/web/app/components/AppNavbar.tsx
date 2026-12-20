@@ -20,6 +20,7 @@ export default function AppNavbar({ user }: { user: ProfileMenuUser }) {
           <div className="flex items-center gap-2.5">
             <Link
               href="/dashboard"
+              prefetch={false}
               className="text-base font-bold tracking-tight text-zinc-950 hover:text-zinc-700"
             >
               EduCode AI
@@ -32,6 +33,7 @@ export default function AppNavbar({ user }: { user: ProfileMenuUser }) {
           <nav className="hidden items-center gap-1 sm:flex" aria-label="Navigare principală">
             <Link
               href="/dashboard"
+              prefetch={false}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                 isDashboardActive
                   ? 'bg-zinc-900 text-white'
@@ -42,6 +44,7 @@ export default function AppNavbar({ user }: { user: ProfileMenuUser }) {
             </Link>
             <Link
               href="/catalog"
+              prefetch={false}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                 isCatalogActive
                   ? 'bg-zinc-900 text-white'

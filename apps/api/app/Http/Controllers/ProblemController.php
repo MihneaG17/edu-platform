@@ -10,6 +10,7 @@ use App\Models\TutorSession;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class ProblemController extends Controller
 {
@@ -216,7 +217,7 @@ class ProblemController extends Controller
      */
     private function validateProblemPayload(Request $request): array
     {
-        return $request->validate([
+        $validated = $request->validate([
             'name' => ['required', 'string', 'min:2', 'max:150'],
             'description' => ['required', 'string', 'min:5'],
             'difficulty' => ['required', 'in:easy,medium,hard'],
@@ -230,5 +231,20 @@ class ProblemController extends Controller
             'test_cases.*.is_hidden' => ['boolean'],
             'test_cases.*.points_weight' => ['nullable', 'integer', 'min:1', 'max:100'],
         ]);
+
+        $totalPoints = 0;
+        foreach ($validated['test_cases'] as $tc) {
+            $totalPoints += (int) ($tc['points_weight'] ?? 10);
+        }
+
+        if ($totalPoints > 100) {
+            throw ValidationException::withMessages([
+                'test_cases' => [
+                    "Suma punctajelor cazurilor de test ({$totalPoints}p) nu poate depăși 100 de puncte.",
+                ],
+            ]);
+        }
+
+        return $validated;
     }
 }

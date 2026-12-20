@@ -63,6 +63,8 @@ export default function ProblemForm({
   const [error, setError] = useState<string | null>(null)
 
   const totalPoints = testCases.reduce((sum, tc) => sum + (Number(tc.points_weight) || 0), 0)
+  const isOverPointsLimit = totalPoints > 100
+  const remainingPoints = Math.max(0, 100 - totalPoints)
 
   function updateTestCase(index: number, patch: Partial<ProblemTestCaseInput>) {
     setTestCases((prev) => prev.map((tc, i) => (i === index ? { ...tc, ...patch } : tc)))
@@ -70,9 +72,10 @@ export default function ProblemForm({
 
   function addTestCase() {
     if (testCases.length >= 20) return
+    const defaultWeight = remainingPoints > 0 ? Math.min(20, remainingPoints) : 1
     setTestCases((prev) => [
       ...prev,
-      { input_data: '', expected_output: '', is_hidden: true, points_weight: 20 },
+      { input_data: '', expected_output: '', is_hidden: true, points_weight: defaultWeight },
     ])
   }
 
@@ -90,6 +93,17 @@ export default function ProblemForm({
     )
     if (validTests.length === 0) {
       setError('Completează cel puțin un caz de test cu input și output așteptat.')
+      return
+    }
+
+    const validTotalPoints = validTests.reduce(
+      (sum, tc) => sum + (Number(tc.points_weight) || 0),
+      0
+    )
+    if (validTotalPoints > 100) {
+      setError(
+        `Suma punctajelor cazurilor de test (${validTotalPoints}p) nu poate depăși 100 de puncte.`
+      )
       return
     }
 
@@ -222,11 +236,21 @@ export default function ProblemForm({
             <p className="text-[11px] text-zinc-500">
               Punctaj total:{' '}
               <strong
-                className={totalPoints === 100 ? 'text-emerald-700' : 'text-amber-700'}
+                className={
+                  isOverPointsLimit
+                    ? 'text-rose-600'
+                    : totalPoints === 100
+                      ? 'text-emerald-700'
+                      : 'text-amber-700'
+                }
               >
-                {totalPoints}p
+                {totalPoints} / 100p
               </strong>
-              {totalPoints !== 100 && ' (recomandat 100p)'}
+              {!isOverPointsLimit && remainingPoints > 0 && ` (${remainingPoints}p disponibile)`}
+            </p>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Indiferent de numărul de teste, punctajul poate fi distribuit liber, dar suma totală
+              nu poate depăși 100 de puncte.
             </p>
           </div>
           <button
@@ -238,6 +262,16 @@ export default function ProblemForm({
             + Adaugă caz de test
           </button>
         </div>
+
+        {isOverPointsLimit && (
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
+          >
+            Suma punctajelor ({totalPoints}p) depășește limita maximă de 100p. Redu punctajul cu cel
+            puțin {totalPoints - 100}p pentru a putea salva problema.
+          </div>
+        )}
 
         <div className="space-y-3">
           {testCases.map((tc, idx) => (
@@ -322,7 +356,7 @@ export default function ProblemForm({
         )}
         <button
           type="submit"
-          disabled={isSaving}
+          disabled={isSaving || isOverPointsLimit}
           className="rounded-lg bg-black px-5 py-2 text-xs font-semibold text-white transition-colors hover:bg-zinc-800 disabled:opacity-50"
         >
           {isSaving

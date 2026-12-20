@@ -127,9 +127,11 @@ export default function AnalyticsDashboard({
   const [drawerError, setDrawerError] = useState<string | null>(null)
   const [submissionDetail, setSubmissionDetail] = useState<SubmissionAnalysisPayload | null>(null)
   const [studentReport, setStudentReport] = useState<StudentReportPayload | null>(null)
+  const [visibleAtRiskCount, setVisibleAtRiskCount] = useState(5)
 
   useEffect(() => {
     setData(initialData)
+    setVisibleAtRiskCount(5)
   }, [initialData])
 
   const selectedFilterValue =
@@ -159,6 +161,7 @@ export default function AnalyticsDashboard({
     }
 
     setData(res.data)
+    setVisibleAtRiskCount(5)
     setDrawerMode('none')
   }
 
@@ -933,7 +936,7 @@ export default function AnalyticsDashboard({
               </div>
             ) : (
               <div className="mt-4 space-y-2.5">
-                {data.students_at_risk.map((st) => (
+                {data.students_at_risk.slice(0, visibleAtRiskCount).map((st) => (
                   <button
                     key={st.id}
                     type="button"
@@ -963,6 +966,36 @@ export default function AnalyticsDashboard({
                     )}
                   </button>
                 ))}
+
+                {data.students_at_risk.length > 5 && (
+                  <div className="flex items-center justify-between gap-2 pt-1 print:hidden">
+                    {visibleAtRiskCount < data.students_at_risk.length ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleAtRiskCount((prev) =>
+                            Math.min(prev + 10, data.students_at_risk.length)
+                          )
+                        }
+                        className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100"
+                      >
+                        Afișează mai mulți (
+                        {Math.min(10, data.students_at_risk.length - visibleAtRiskCount)} din{' '}
+                        {data.students_at_risk.length - visibleAtRiskCount} rămași)
+                      </button>
+                    ) : null}
+
+                    {visibleAtRiskCount > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleAtRiskCount(5)}
+                        className="shrink-0 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-semibold text-zinc-600 transition-colors hover:bg-zinc-100"
+                      >
+                        Restrânge
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1068,9 +1101,11 @@ export default function AnalyticsDashboard({
                         <span className="font-semibold text-zinc-800">
                           {row.solved_count}/{data.matrix.problems.length}
                         </span>
-                        {row.avg_score !== null && (
-                          <div className="text-[10px] text-zinc-400">{row.avg_score}%</div>
-                        )}
+                        <div className="text-[10px] text-zinc-400">
+                          {data.matrix.problems.length > 0
+                            ? `${Math.round((row.solved_count / data.matrix.problems.length) * 100)}% complet`
+                            : '0% complet'}
+                        </div>
                       </td>
                       {row.cells.map((cell) => {
                         const cellStyles =

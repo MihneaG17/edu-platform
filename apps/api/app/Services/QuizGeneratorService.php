@@ -1,0 +1,864 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\AiSessionAnalysis;
+use App\Models\Assignment;
+use App\Models\CurriculumLesson;
+use App\Models\DailyQuiz;
+use App\Models\Problem;
+use App\Models\Profile;
+use App\Models\QuizQuestion;
+use App\Support\WeaknessTaxonomy;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
+use RuntimeException;
+use Throwable;
+
+class QuizGeneratorService
+{
+    private const MAX_LLM_ATTEMPTS = 2;
+
+    /**
+     * Aggregate a student's active AI-detected weaknesses from the recent lookback window.
+     * Compatible with both PostgreSQL and SQLite (PHPUnit).
+     *
+     * @return array<int, array{tag: string, label: string, occurrences: int, last_seen_at: string|null}>
+     */
+    public function getActiveWeaknesses(Profile $student, int $limit = 5, ?int $lookbackDays = null): array
+    {
+        $days = $lookbackDays ?? (int) config('ai.quiz.lookback_days', 14);
+        $cutoff = now()->subDays(max(1, $days));
+
+        $analyses = AiSessionAnalysis::query()
+            ->where('status', 'completed')
+            ->whereHas('submission', function ($query) use ($student, $cutoff): void {
+                $query->where('student_id', $student->id)
+                    ->where('created_at', '>=', $cutoff);
+            })
+            ->with('submission:id,created_at')
+            ->get(['submission_id', 'weaknesses']);
+
+        /** @var array<string, array{occurrences: int, last_seen_ts: int, last_seen_at: string|null}> $counts */
+        $counts = [];
+
+        foreach ($analyses as $analysis) {
+            $tags = is_array($analysis->weaknesses) ? $analysis->weaknesses : [];
+            $seenAt = $analysis->submission?->created_at;
+            $seenTs = $seenAt ? $seenAt->getTimestamp() : 0;
+            $seenIso = $seenAt?->toIso8601String();
+
+            foreach ($tags as $rawTag) {
+                $tag = WeaknessTaxonomy::normalize((string) $rawTag);
+                if ($tag === '') {
+                    continue;
+                }
+
+                if (! isset($counts[$tag])) {
+                    $counts[$tag] = [
+                        'occurrences' => 0,
+                        'last_seen_ts' => $seenTs,
+                        'last_seen_at' => $seenIso,
+                    ];
+                }
+
+                $counts[$tag]['occurrences']++;
+                if ($seenTs > $counts[$tag]['last_seen_ts']) {
+                    $counts[$tag]['last_seen_ts'] = $seenTs;
+                    $counts[$tag]['last_seen_at'] = $seenIso;
+                }
+            }
+        }
+
+        uasort($counts, static function (array $a, array $b): int {
+            if ($a['occurrences'] !== $b['occurrences']) {
+                return $b['occurrences'] <=> $a['occurrences'];
+            }
+
+            return $b['last_seen_ts'] <=> $a['last_seen_ts'];
+        });
+
+        $ranked = [];
+        foreach (array_slice($counts, 0, max(1, $limit), true) as $tag => $meta) {
+            $ranked[] = [
+                'tag' => $tag,
+                'label' => WeaknessTaxonomy::label($tag),
+                'occurrences' => $meta['occurrences'],
+                'last_seen_at' => $meta['last_seen_at'],
+            ];
+        }
+
+        return $ranked;
+    }
+
+    /**
+     * 3-level target weakness resolution:
+     * 1) `ai_weaknesses`: top 3 weaknesses from `ai_session_analyses` (last 14 days)
+     * 2) `classroom_concepts`: concept tags from problems/assignments in enrolled classrooms
+     * 3) `catalog_fallback`: public curriculum concepts or default fundamental triad
+     *
+     * @return array{source_type: string, weaknesses: array<int, string>}
+     */
+    public function resolveTargetWeaknesses(Profile $student): array
+    {
+        // Level 1: Recent AI session analyses from web submissions
+        $activeWeaknesses = $this->getActiveWeaknesses($student, 3);
+        if (count($activeWeaknesses) > 0) {
+            return [
+                'source_type' => DailyQuiz::SOURCE_AI_WEAKNESSES,
+                'weaknesses' => array_column($activeWeaknesses, 'tag'),
+            ];
+        }
+
+        // Level 2: Classroom problem & assignment concept tags
+        $classroomTags = $this->collectClassroomConceptTags($student, 3);
+        if (count($classroomTags) > 0) {
+            return [
+                'source_type' => DailyQuiz::SOURCE_CLASSROOM_CONCEPTS,
+                'weaknesses' => $classroomTags,
+            ];
+        }
+
+        // Level 3: Public catalog lessons or guaranteed default triad
+        $catalogTags = $this->collectCatalogFallbackTags(3);
+
+        return [
+            'source_type' => DailyQuiz::SOURCE_CATALOG_FALLBACK,
+            'weaknesses' => count($catalogTags) > 0
+                ? $catalogTags
+                : WeaknessTaxonomy::DEFAULT_FALLBACK_CONCEPTS,
+        ];
+    }
+
+    /**
+     * Resolve target weaknesses, generate 5 micro-learning questions (via LLM with retry +
+     * deterministic fallback), and persist a DailyQuiz with its QuizQuestions atomically.
+     */
+    public function createDailyQuiz(Profile $student, ?string $quizDate = null): DailyQuiz
+    {
+        $date = $quizDate ?? now()->toDateString();
+        $language = in_array($student->preferred_language, DailyQuiz::VALID_LANGUAGES, true)
+            ? (string) $student->preferred_language
+            : 'cpp';
+
+        $target = $this->resolveTargetWeaknesses($student);
+        $questionsCount = max(1, (int) config('ai.quiz.questions_count', 5));
+
+        $lessonSnippets = $this->collectRelevantLessonSnippets($target['weaknesses']);
+
+        $questionsPayload = $this->generateQuestionsPayload(
+            targetWeaknesses: $target['weaknesses'],
+            codingLanguage: $language,
+            questionsCount: $questionsCount,
+            lessonSnippets: $lessonSnippets,
+            gradeLevel: $student->grade_level
+        );
+
+        /** @var DailyQuiz $quiz */
+        $quiz = DB::transaction(function () use (
+            $student,
+            $date,
+            $language,
+            $target,
+            $questionsPayload
+        ): DailyQuiz {
+            $quiz = DailyQuiz::create([
+                'student_id' => $student->id,
+                'quiz_date' => $date,
+                'coding_language' => $language,
+                'target_weaknesses' => $target['weaknesses'],
+                'source_type' => $target['source_type'],
+                'score' => 0,
+                'total_questions' => count($questionsPayload),
+                'xp_awarded' => 0,
+                'completed_at' => null,
+            ]);
+
+            foreach ($questionsPayload as $index => $item) {
+                QuizQuestion::create([
+                    'quiz_id' => $quiz->id,
+                    'order_index' => $index,
+                    'concept_tag' => $item['concept_tag'],
+                    'question_type' => $item['question_type'],
+                    'question_text' => $item['question_text'],
+                    'code_snippet' => $item['code_snippet'],
+                    'options' => $item['options'],
+                    'correct_index' => $item['correct_index'],
+                    'explanation' => $item['explanation'],
+                ]);
+            }
+
+            return $quiz;
+        });
+
+        return $quiz->load('questions');
+    }
+
+    /**
+     * Generate validated question items via configured LLM (Gemini / OpenAI) with 1 automatic retry
+     * and a deterministic local fallback bank if the AI provider is temporarily unavailable.
+     *
+     * @param  array<int, string>  $targetWeaknesses
+     * @param  array<int, array{title: string, excerpt: string}>  $lessonSnippets
+     * @return array<int, array{
+     *     concept_tag: string,
+     *     question_type: string,
+     *     question_text: string,
+     *     code_snippet: string|null,
+     *     options: array<int, string>,
+     *     correct_index: int,
+     *     explanation: string
+     * }>
+     */
+    public function generateQuestionsPayload(
+        array $targetWeaknesses,
+        string $codingLanguage,
+        int $questionsCount = 5,
+        array $lessonSnippets = [],
+        ?string $gradeLevel = null
+    ): array {
+        $safeWeaknesses = count($targetWeaknesses) > 0
+            ? array_values($targetWeaknesses)
+            : WeaknessTaxonomy::DEFAULT_FALLBACK_CONCEPTS;
+
+        $provider = strtolower((string) config('ai.provider', 'gemini'));
+        $systemPrompt = $this->buildSystemPrompt($safeWeaknesses, $codingLanguage, $questionsCount);
+        $userPrompt = $this->buildUserPrompt($safeWeaknesses, $codingLanguage, $questionsCount, $lessonSnippets, $gradeLevel);
+
+        $lastError = null;
+        for ($attempt = 1; $attempt <= self::MAX_LLM_ATTEMPTS; $attempt++) {
+            try {
+                $rawJson = match ($provider) {
+                    'openai' => $this->callOpenAi($systemPrompt, $userPrompt),
+                    'gemini' => $this->callGemini($systemPrompt, $userPrompt),
+                    default => throw new RuntimeException("Provider AI necunoscut: '{$provider}'."),
+                };
+
+                return $this->parseAndValidateQuestions($rawJson, $safeWeaknesses, $questionsCount);
+            } catch (Throwable $e) {
+                $lastError = $e;
+                Log::warning('Mobile quiz LLM generation attempt failed', [
+                    'attempt' => $attempt,
+                    'provider' => $provider,
+                    'language' => $codingLanguage,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        Log::warning('Falling back to deterministic local micro-learning question bank', [
+            'language' => $codingLanguage,
+            'target_weaknesses' => $safeWeaknesses,
+            'last_error' => $lastError?->getMessage(),
+        ]);
+
+        return $this->buildFallbackQuestions($safeWeaknesses, $codingLanguage, $questionsCount);
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function collectClassroomConceptTags(Profile $student, int $limit): array
+    {
+        if (! Schema::hasTable('classroom_students') || ! Schema::hasTable('problems')) {
+            return [];
+        }
+
+        $classroomIds = $student->enrolledClassrooms()->pluck('classrooms.id')->all();
+        if (count($classroomIds) === 0) {
+            return [];
+        }
+
+        $problems = Problem::query()
+            ->whereIn('classroom_id', $classroomIds)
+            ->orderByDesc('created_at')
+            ->limit(30)
+            ->get(['id', 'concept_tags']);
+
+        $tagCounts = [];
+        foreach ($problems as $problem) {
+            foreach ((array) $problem->concept_tags as $rawTag) {
+                $norm = WeaknessTaxonomy::normalize((string) $rawTag);
+                if ($norm !== '') {
+                    $tagCounts[$norm] = ($tagCounts[$norm] ?? 0) + 1;
+                }
+            }
+        }
+
+        // Also include problems referenced in classroom assignments (including public catalog problems)
+        if (Schema::hasTable('assignments') && Schema::hasTable('assignment_problems')) {
+            $assignments = Assignment::query()
+                ->whereIn('classroom_id', $classroomIds)
+                ->with('problems:id,concept_tags')
+                ->orderByDesc('created_at')
+                ->limit(15)
+                ->get();
+
+            foreach ($assignments as $assignment) {
+                foreach ($assignment->problems as $problem) {
+                    foreach ((array) $problem->concept_tags as $rawTag) {
+                        $norm = WeaknessTaxonomy::normalize((string) $rawTag);
+                        if ($norm !== '') {
+                            $tagCounts[$norm] = ($tagCounts[$norm] ?? 0) + 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        arsort($tagCounts);
+
+        return array_slice(array_keys($tagCounts), 0, max(1, $limit));
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function collectCatalogFallbackTags(int $limit): array
+    {
+        if (! Schema::hasTable('curriculum_lessons')) {
+            return [];
+        }
+
+        $lessons = CurriculumLesson::query()
+            ->orderBy('order_index')
+            ->limit(10)
+            ->get(['concept_tags']);
+
+        $tags = [];
+        foreach ($lessons as $lesson) {
+            foreach ((array) $lesson->concept_tags as $rawTag) {
+                $norm = WeaknessTaxonomy::normalize((string) $rawTag);
+                if ($norm !== '' && ! in_array($norm, $tags, true)) {
+                    $tags[] = $norm;
+                    if (count($tags) >= $limit) {
+                        return $tags;
+                    }
+                }
+            }
+        }
+
+        return $tags;
+    }
+
+    /**
+     * Pull short curriculum excerpts matching target weaknesses so questions align with school lessons.
+     *
+     * @param  array<int, string>  $targetWeaknesses
+     * @return array<int, array{title: string, excerpt: string}>
+     */
+    private function collectRelevantLessonSnippets(array $targetWeaknesses): array
+    {
+        if (! Schema::hasTable('curriculum_lessons') || count($targetWeaknesses) === 0) {
+            return [];
+        }
+
+        $targetLookup = array_flip($targetWeaknesses);
+        $lessons = CurriculumLesson::query()
+            ->orderBy('order_index')
+            ->limit(30)
+            ->get(['title', 'content_markdown', 'concept_tags']);
+
+        $matched = [];
+        foreach ($lessons as $lesson) {
+            $lessonTags = array_map(
+                static fn ($t): string => WeaknessTaxonomy::normalize((string) $t),
+                (array) $lesson->concept_tags
+            );
+
+            $overlaps = false;
+            foreach ($lessonTags as $lt) {
+                if (isset($targetLookup[$lt])) {
+                    $overlaps = true;
+                    break;
+                }
+            }
+
+            if ($overlaps) {
+                $matched[] = [
+                    'title' => (string) $lesson->title,
+                    'excerpt' => $this->truncate((string) $lesson->content_markdown, 450),
+                ];
+                if (count($matched) >= 2) {
+                    break;
+                }
+            }
+        }
+
+        return $matched;
+    }
+
+    /**
+     * @param  array<int, string>  $targetWeaknesses
+     */
+    private function buildSystemPrompt(array $targetWeaknesses, string $codingLanguage, int $questionsCount): string
+    {
+        $langLabel = $codingLanguage === 'python' ? 'Python 3' : 'C++17';
+        $allowedTags = implode(', ', $targetWeaknesses);
+
+        return <<<TXT
+Ești un profesor de informatică și autor de întrebări scurte de micro-learning pentru aplicația mobilă EduCode AI.
+Scopul tău este să generezi un quiz rapid (3 minute, fără tastare de cod pe telefon) în limba română, țintind exact lacunele identificate la elev.
+
+Răspunde EXCLUSIV cu un obiect JSON valid (fără markdown, fără text suplimentar) cu această structură exactă:
+{
+  "questions": [
+    {
+      "concept_tag": "unul_din_tagurile_permise",
+      "question_type": "code_trace | find_bug | multiple_choice",
+      "question_text": "Întrebare clară, scurtă (1–2 propoziții) în limba română.",
+      "code_snippet": "Fragment scurt de cod valid {$langLabel} (5–11 linii, indentat curat, FĂRĂ comentarii care dezvăluie răspunsul) sau null pentru multiple_choice pur teoretic",
+      "options": ["Varianta A", "Varianta B", "Varianta C", "Varianta D"],
+      "correct_index": 0,
+      "explanation": "Explicație pedagogică concisă (1–3 propoziții) în limba română despre de ce răspunsul corect este valid."
+    }
+  ]
+}
+
+REGULI STRICTE:
+1. Generează EXACT {$questionsCount} întrebări în array-ul "questions".
+2. Distribuția recomandată pentru 5 întrebări: 2 de tip "code_trace" („Ce afișează codul?”), 2 de tip "find_bug" („Pe ce linie este eroarea / ce modificare repară codul?”), 1 de tip "multiple_choice" (concept teoretic / caz limită / complexitate).
+3. "concept_tag" trebuie să fie EXCLUSIV din această listă: [{$allowedTags}]. Distribuie întrebările echilibrat pe conceptele din listă.
+4. Pentru "code_trace" și "find_bug", câmpul "code_snippet" este OBLIGATORIU (string nevid, maxim 12 linii, limbaj {$langLabel}, fără greșeli involuntare în afara bug-ului intenționat la find_bug).
+5. "options" trebuie să conțină EXACT 4 variante scurte, distincte și plauzibile (distractori bazați pe greșeli tipice ale elevilor).
+6. "correct_index" este un întreg între 0 și 3 (variază poziția răspunsului corect între întrebări, nu pune mereu 0).
+7. Verifică matematic/execuțional fiecare fragment de cod înainte de a alege "correct_index", astfel încât răspunsul să fie 100% corect.
+TXT;
+    }
+
+    /**
+     * @param  array<int, string>  $targetWeaknesses
+     * @param  array<int, array{title: string, excerpt: string}>  $lessonSnippets
+     */
+    private function buildUserPrompt(
+        array $targetWeaknesses,
+        string $codingLanguage,
+        int $questionsCount,
+        array $lessonSnippets,
+        ?string $gradeLevel
+    ): string {
+        $langLabel = $codingLanguage === 'python' ? 'Python 3' : 'C++17';
+        $formattedConcepts = array_map(
+            static fn (string $tag): string => "- {$tag} (" . WeaknessTaxonomy::label($tag) . ')',
+            $targetWeaknesses
+        );
+
+        $sections = [
+            "Generează {$questionsCount} întrebări de micro-learning în {$langLabel} pentru un elev"
+                . ($gradeLevel ? " ({$gradeLevel})" : '') . '.',
+            "=== CONCEPTE / LACUNE ȚINTĂ ===\n" . implode("\n", $formattedConcepts),
+        ];
+
+        if (count($lessonSnippets) > 0) {
+            $lessonBlocks = array_map(
+                static fn (array $l): string => "Lecție: {$l['title']}\n{$l['excerpt']}",
+                $lessonSnippets
+            );
+            $sections[] = "=== CONTEXT DIN PROGRAMA ȘCOLARĂ ===\n" . implode("\n---\n", $lessonBlocks);
+        }
+
+        return implode("\n\n", $sections);
+    }
+
+    private function callGemini(string $systemPrompt, string $userPrompt): string
+    {
+        $apiKey = trim((string) config('ai.gemini.api_key'));
+        if ($apiKey === '') {
+            throw new RuntimeException('GEMINI_API_KEY nu este configurat pentru generarea quiz-ului mobil.');
+        }
+
+        $model = (string) config('ai.gemini.model', 'gemini-3.5-flash-lite');
+        $baseUrl = rtrim((string) config('ai.gemini.base_url', 'https://generativelanguage.googleapis.com/v1beta'), '/');
+        $timeout = (int) config('ai.quiz.timeout_seconds', 45);
+
+        try {
+            $response = Http::timeout($timeout)
+                ->acceptJson()
+                ->post("{$baseUrl}/models/{$model}:generateContent?key={$apiKey}", [
+                    'system_instruction' => [
+                        'parts' => [['text' => $systemPrompt]],
+                    ],
+                    'contents' => [
+                        [
+                            'role' => 'user',
+                            'parts' => [['text' => $userPrompt]],
+                        ],
+                    ],
+                    'generationConfig' => [
+                        'temperature' => 0.4,
+                        'maxOutputTokens' => 3072,
+                        'responseMimeType' => 'application/json',
+                    ],
+                ]);
+        } catch (ConnectionException $e) {
+            throw new RuntimeException('Eroare de conexiune la Gemini API: ' . $e->getMessage(), 0, $e);
+        }
+
+        if (! $response->successful()) {
+            throw new RuntimeException("Gemini API a returnat status HTTP {$response->status()}.");
+        }
+
+        $parts = data_get($response->json(), 'candidates.0.content.parts');
+        $chunks = [];
+        if (is_array($parts)) {
+            foreach ($parts as $part) {
+                if (! is_array($part) || ($part['thought'] ?? false) === true) {
+                    continue;
+                }
+                if (is_string($part['text'] ?? null) && $part['text'] !== '') {
+                    $chunks[] = $part['text'];
+                }
+            }
+        }
+
+        $text = trim(implode('', $chunks));
+        if ($text === '') {
+            throw new RuntimeException('Gemini API nu a returnat un JSON valid pentru quiz.');
+        }
+
+        return $text;
+    }
+
+    private function callOpenAi(string $systemPrompt, string $userPrompt): string
+    {
+        $apiKey = trim((string) config('ai.openai.api_key'));
+        if ($apiKey === '') {
+            throw new RuntimeException('OPENAI_API_KEY nu este configurat pentru generarea quiz-ului mobil.');
+        }
+
+        $model = (string) config('ai.openai.model', 'gpt-4o-mini');
+        $baseUrl = rtrim((string) config('ai.openai.base_url', 'https://api.openai.com/v1'), '/');
+        $timeout = (int) config('ai.quiz.timeout_seconds', 45);
+
+        try {
+            $response = Http::timeout($timeout)
+                ->withToken($apiKey)
+                ->acceptJson()
+                ->post("{$baseUrl}/chat/completions", [
+                    'model' => $model,
+                    'messages' => [
+                        ['role' => 'system', 'content' => $systemPrompt],
+                        ['role' => 'user', 'content' => $userPrompt],
+                    ],
+                    'temperature' => 0.4,
+                    'max_tokens' => 2200,
+                    'response_format' => ['type' => 'json_object'],
+                ]);
+        } catch (ConnectionException $e) {
+            throw new RuntimeException('Eroare de conexiune la OpenAI API: ' . $e->getMessage(), 0, $e);
+        }
+
+        if (! $response->successful()) {
+            throw new RuntimeException("OpenAI API a returnat status HTTP {$response->status()}.");
+        }
+
+        $text = data_get($response->json(), 'choices.0.message.content');
+        if (! is_string($text) || trim($text) === '') {
+            throw new RuntimeException('OpenAI API nu a returnat un JSON valid pentru quiz.');
+        }
+
+        return trim($text);
+    }
+
+    /**
+     * Strictly validate and normalize the LLM JSON response.
+     *
+     * @param  array<int, string>  $targetWeaknesses
+     * @return array<int, array{
+     *     concept_tag: string,
+     *     question_type: string,
+     *     question_text: string,
+     *     code_snippet: string|null,
+     *     options: array<int, string>,
+     *     correct_index: int,
+     *     explanation: string
+     * }>
+     */
+    public function parseAndValidateQuestions(string $rawJson, array $targetWeaknesses, int $expectedCount): array
+    {
+        $cleaned = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', trim($rawJson));
+        $decoded = json_decode((string) $cleaned, true);
+
+        if (! is_array($decoded)) {
+            throw new RuntimeException('Răspunsul LLM pentru quiz nu este un JSON valid.');
+        }
+
+        $rawQuestions = $decoded['questions'] ?? (array_is_list($decoded) ? $decoded : null);
+        if (! is_array($rawQuestions) || count($rawQuestions) < $expectedCount) {
+            throw new RuntimeException('Răspunsul LLM nu conține numărul cerut de întrebări.');
+        }
+
+        $allowedLookup = array_flip($targetWeaknesses);
+        $validated = [];
+
+        foreach ($rawQuestions as $idx => $item) {
+            if (count($validated) >= $expectedCount) {
+                break;
+            }
+            if (! is_array($item)) {
+                throw new RuntimeException("Întrebarea #{$idx} nu este un obiect valid.");
+            }
+
+            $type = strtolower(trim((string) ($item['question_type'] ?? '')));
+            if (! in_array($type, QuizQuestion::VALID_TYPES, true)) {
+                throw new RuntimeException("Tip invalid de întrebare la #{$idx}: '{$type}'.");
+            }
+
+            $questionText = trim((string) ($item['question_text'] ?? ''));
+            if ($questionText === '') {
+                throw new RuntimeException("Textul întrebării #{$idx} lipsește.");
+            }
+
+            $codeSnippet = isset($item['code_snippet']) && is_string($item['code_snippet'])
+                ? rtrim($item['code_snippet'])
+                : null;
+            if ($codeSnippet === '') {
+                $codeSnippet = null;
+            }
+            if (in_array($type, [QuizQuestion::TYPE_CODE_TRACE, QuizQuestion::TYPE_FIND_BUG], true) && $codeSnippet === null) {
+                throw new RuntimeException("Întrebarea #{$idx} ({$type}) necesită un code_snippet.");
+            }
+
+            $rawOptions = $item['options'] ?? null;
+            if (! is_array($rawOptions) || count($rawOptions) !== 4) {
+                throw new RuntimeException("Întrebarea #{$idx} trebuie să aibă exact 4 opțiuni.");
+            }
+
+            $options = [];
+            foreach ($rawOptions as $opt) {
+                $trimmedOpt = trim((string) $opt);
+                if ($trimmedOpt === '') {
+                    throw new RuntimeException("Întrebarea #{$idx} conține o opțiune goală.");
+                }
+                $options[] = $this->truncate($trimmedOpt, 240);
+            }
+
+            if (count(array_unique(array_map('mb_strtolower', $options))) < 4) {
+                throw new RuntimeException("Întrebarea #{$idx} conține opțiuni duplicate.");
+            }
+
+            $rawCorrectIndex = $item['correct_index'] ?? null;
+            if (! is_int($rawCorrectIndex) && ! (is_string($rawCorrectIndex) && ctype_digit($rawCorrectIndex))) {
+                throw new RuntimeException("correct_index invalid la întrebarea #{$idx}.");
+            }
+            $correctIndex = (int) $rawCorrectIndex;
+            if ($correctIndex < 0 || $correctIndex > 3) {
+                throw new RuntimeException("correct_index în afara intervalului 0..3 la întrebarea #{$idx}.");
+            }
+
+            $explanation = trim((string) ($item['explanation'] ?? ''));
+            if ($explanation === '') {
+                throw new RuntimeException("Explicația lipsește la întrebarea #{$idx}.");
+            }
+
+            $normTag = WeaknessTaxonomy::normalize((string) ($item['concept_tag'] ?? ''));
+            $conceptTag = ($normTag !== '' && isset($allowedLookup[$normTag]))
+                ? $normTag
+                : $targetWeaknesses[$idx % count($targetWeaknesses)];
+
+            $validated[] = [
+                'concept_tag' => $conceptTag,
+                'question_type' => $type,
+                'question_text' => $this->truncate($questionText, 600),
+                'code_snippet' => $codeSnippet !== null ? $this->truncate($codeSnippet, 1500) : null,
+                'options' => $options,
+                'correct_index' => $correctIndex,
+                'explanation' => $this->truncate($explanation, 800),
+            ];
+        }
+
+        if (count($validated) !== $expectedCount) {
+            throw new RuntimeException('Nu au putut fi validate toate întrebările din răspunsul LLM.');
+        }
+
+        return $validated;
+    }
+
+    /**
+     * Deterministic fallback bank (C++ & Python) used only if the external AI API is unavailable.
+     *
+     * @param  array<int, string>  $targetWeaknesses
+     * @return array<int, array{
+     *     concept_tag: string,
+     *     question_type: string,
+     *     question_text: string,
+     *     code_snippet: string|null,
+     *     options: array<int, string>,
+     *     correct_index: int,
+     *     explanation: string
+     * }>
+     */
+    private function buildFallbackQuestions(array $targetWeaknesses, string $codingLanguage, int $count): array
+    {
+        $bank = $codingLanguage === 'python'
+            ? $this->pythonFallbackBank()
+            : $this->cppFallbackBank();
+
+        $selected = [];
+        $tagsCount = max(1, count($targetWeaknesses));
+
+        for ($i = 0; $i < $count; $i++) {
+            $template = $bank[$i % count($bank)];
+            $template['concept_tag'] = $targetWeaknesses[$i % $tagsCount] ?? $template['concept_tag'];
+            $selected[] = $template;
+        }
+
+        return $selected;
+    }
+
+    /**
+     * @return array<int, array{
+     *     concept_tag: string,
+     *     question_type: string,
+     *     question_text: string,
+     *     code_snippet: string|null,
+     *     options: array<int, string>,
+     *     correct_index: int,
+     *     explanation: string
+     * }>
+     */
+    private function cppFallbackBank(): array
+    {
+        return [
+            [
+                'concept_tag' => 'conditii_limita',
+                'question_type' => QuizQuestion::TYPE_CODE_TRACE,
+                'question_text' => 'Ce valoare afișează următorul fragment de cod C++?',
+                'code_snippet' => "int s = 0;\nfor (int i = 1; i <= 4; i++) {\n    if (i % 2 == 0) s += i;\n}\ncout << s;",
+                'options' => ['4', '6', '10', '2'],
+                'correct_index' => 1,
+                'explanation' => 'Bucla parcurge i = 1, 2, 3, 4. Valorile pare sunt 2 și 4, deci suma s devine 2 + 4 = 6.',
+            ],
+            [
+                'concept_tag' => 'bucle_infinite',
+                'question_type' => QuizQuestion::TYPE_FIND_BUG,
+                'question_text' => 'Pe ce linie se află greșeala care provoacă o buclă infinită?',
+                'code_snippet' => "int n = 5;\nint i = 1;\nwhile (i <= n) {\n    cout << i << \" \";\n    n++;\n}",
+                'options' => [
+                    'Linia 3: condiția trebuia să fie i < n',
+                    'Linia 5: se incrementează n++ în loc de i++',
+                    'Linia 2: i trebuia inițializat cu 0',
+                    'Linia 4: lipsește endl după afișare',
+                ],
+                'correct_index' => 1,
+                'explanation' => 'Variabila i rămâne mereu 1 în timp ce n crește continuu, deci condiția i <= n rămâne mereu adevărată. Trebuie incrementat i++.',
+            ],
+            [
+                'concept_tag' => 'initializare_variabile',
+                'question_type' => QuizQuestion::TYPE_FIND_BUG,
+                'question_text' => 'Ce problemă ascunde acest cod dacă vectorul v conține doar numere negative (ex: -5, -2, -9)?',
+                'code_snippet' => "int maxim = 0;\nfor (int i = 0; i < n; i++) {\n    if (v[i] > maxim) {\n        maxim = v[i];\n    }\n}\ncout << maxim;",
+                'options' => [
+                    'Bucla sare peste ultimul element al vectorului',
+                    'Condiția din if trebuia să fie v[i] >= maxim',
+                    'maxim este inițializat cu 0 în loc de v[0]',
+                    'Lipseau acoladele pentru instrucțiunea for',
+                ],
+                'correct_index' => 2,
+                'explanation' => 'Dacă toate elementele sunt negative, niciun v[i] nu depășește 0 și programul va afișa greșit 0. Inițializarea corectă este maxim = v[0].',
+            ],
+            [
+                'concept_tag' => 'tipuri_date_overflow',
+                'question_type' => QuizQuestion::TYPE_CODE_TRACE,
+                'question_text' => 'Ce valoare afișează fragmentul de cod pentru a = 5 și b = 2?',
+                'code_snippet' => "int a = 5, b = 2;\ndouble r = a / b;\ncout << r;",
+                'options' => ['2.5', '2', '3', 'Eroare de compilare'],
+                'correct_index' => 1,
+                'explanation' => 'Deoarece atât a cât și b sunt int, împărțirea a / b se face întreg (rezultat 2), și abia apoi este convertită la double. Pentru 2.5 trebuie (double)a / b.',
+            ],
+            [
+                'concept_tag' => 'complexitate_timp',
+                'question_type' => QuizQuestion::TYPE_MULTIPLE_CHOICE,
+                'question_text' => 'Care este complexitatea de timp a căutării binare pe un vector sortat cu N elemente?',
+                'code_snippet' => null,
+                'options' => ['O(1)', 'O(log N)', 'O(N)', 'O(N log N)'],
+                'correct_index' => 1,
+                'explanation' => 'La fiecare pas intervalul de căutare se înjumătățește, astfel numărul maxim de comparații este proporțional cu log₂(N).',
+            ],
+        ];
+    }
+
+    /**
+     * @return array<int, array{
+     *     concept_tag: string,
+     *     question_type: string,
+     *     question_text: string,
+     *     code_snippet: string|null,
+     *     options: array<int, string>,
+     *     correct_index: int,
+     *     explanation: string
+     * }>
+     */
+    private function pythonFallbackBank(): array
+    {
+        return [
+            [
+                'concept_tag' => 'conditii_limita',
+                'question_type' => QuizQuestion::TYPE_CODE_TRACE,
+                'question_text' => 'Ce afișează următorul fragment de cod Python?',
+                'code_snippet' => "s = 0\nfor i in range(1, 5):\n    if i % 2 == 0:\n        s += i\nprint(s)",
+                'options' => ['4', '6', '10', '2'],
+                'correct_index' => 1,
+                'explanation' => 'range(1, 5) generează valorile 1, 2, 3, 4 (capătul superior 5 este exclus). Valorile pare sunt 2 și 4, deci suma este 6.',
+            ],
+            [
+                'concept_tag' => 'bucle_infinite',
+                'question_type' => QuizQuestion::TYPE_FIND_BUG,
+                'question_text' => 'De ce acest cod Python intră într-o buclă infinită?',
+                'code_snippet' => "n = 5\ni = 1\nwhile i <= n:\n    print(i)\n    n += 1",
+                'options' => [
+                    'Lipsea comanda break în interiorul while',
+                    'Se incrementează n în loc de i la linia 5',
+                    'Condiția trebuia să fie i < n',
+                    'Variabila i trebuie inițializată cu 0',
+                ],
+                'correct_index' => 1,
+                'explanation' => 'Valoarea lui i rămâne 1 în timp ce limita n crește la fiecare pas, deci i <= n rămâne mereu True. Trebuie folosit i += 1.',
+            ],
+            [
+                'concept_tag' => 'initializare_variabile',
+                'question_type' => QuizQuestion::TYPE_FIND_BUG,
+                'question_text' => 'Ce problemă apare dacă lista nums conține doar numere negative (ex: [-5, -2, -9])?',
+                'code_snippet' => "maxim = 0\nfor x in nums:\n    if x > maxim:\n        maxim = x\nprint(maxim)",
+                'options' => [
+                    'Bucla for nu poate parcurge numere negative',
+                    'Condiția trebuia să fie x >= maxim',
+                    'maxim este inițializat cu 0 în loc de nums[0]',
+                    'print(maxim) trebuia pus în interiorul buclei',
+                ],
+                'correct_index' => 2,
+                'explanation' => 'Niciun număr negativ nu este mai mare decât 0, așa că se va afișa greșit 0. Inițializarea corectă este maxim = nums[0].',
+            ],
+            [
+                'concept_tag' => 'tipuri_date_overflow',
+                'question_type' => QuizQuestion::TYPE_CODE_TRACE,
+                'question_text' => 'Ce afișează următorul fragment de cod Python?',
+                'code_snippet' => "a = 7\nb = 2\nprint(a // b, a % b)",
+                'options' => ['3.5 1', '3 1', '3 0', '4 1'],
+                'correct_index' => 1,
+                'explanation' => 'Operatorul // face împărțire întreagă (7 // 2 == 3), iar % returnează restul împărțirii (7 % 2 == 1).',
+            ],
+            [
+                'concept_tag' => 'complexitate_timp',
+                'question_type' => QuizQuestion::TYPE_MULTIPLE_CHOICE,
+                'question_text' => 'Care este complexitatea de timp a căutării binare într-o listă sortată cu N elemente?',
+                'code_snippet' => null,
+                'options' => ['O(1)', 'O(log N)', 'O(N)', 'O(N log N)'],
+                'correct_index' => 1,
+                'explanation' => 'La fiecare iterație spațiul de căutare se reduce la jumătate, rezultând complexitatea O(log N).',
+            ],
+        ];
+    }
+
+    private function truncate(string $text, int $maxChars): string
+    {
+        if (mb_strlen($text) <= $maxChars) {
+            return $text;
+        }
+
+        return mb_substr($text, 0, $maxChars - 3) . '...';
+    }
+}

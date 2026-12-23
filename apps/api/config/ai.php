@@ -32,4 +32,13 @@ return [
         'max_tutor_messages' => 20,
         'failed_attempts_threshold' => 3,
     ],
+
+    'quiz' => [
+        'timeout_seconds' => (int) env('AI_QUIZ_TIMEOUT', 45),
+        'questions_count' => 5,
+        'lookback_days' => 14,
+        'xp_per_correct' => 10,
+        'xp_completion_bonus' => 20,
+        'xp_perfect_bonus' => 10,
+    ],
 ];

@@ -9,6 +9,7 @@ use App\Models\Profile;
 use App\Models\Submission;
 use App\Models\TutorSession;
 use App\Services\CodeRunnerService;
+use App\Services\GamificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -107,7 +108,8 @@ class SubmissionController extends Controller
     public function store(
         Request $request,
         string $problemId,
-        CodeRunnerService $runner
+        CodeRunnerService $runner,
+        GamificationService $gamificationService
     ): JsonResponse {
         /** @var Profile $profile */
         $profile = $request->attributes->get('profile');
@@ -171,7 +173,7 @@ class SubmissionController extends Controller
 
         $gamification = null;
         if ($submission->status === 'accepted') {
-            $gamification = $this->applyGamification($profile, $problem, $submission);
+            $gamification = $gamificationService->awardProblemSolved($profile, $problem, $submission);
         }
 
         $analysisStatus = null;
@@ -193,57 +195,6 @@ class SubmissionController extends Controller
             'analysis_status' => $analysisStatus,
             'gamification' => $gamification,
         ], 201);
-    }
-
-    /**
-     * @return array{xp_awarded: int, total_xp: int, current_streak: int}
-     */
-    private function applyGamification(Profile $profile, Problem $problem, Submission $currentSubmission): array
-    {
-        $alreadySolved = Submission::query()
-            ->where('problem_id', $problem->id)
-            ->where('student_id', $profile->id)
-            ->where('status', 'accepted')
-            ->where('id', '!=', $currentSubmission->id)
-            ->exists();
-
-        $xpAwarded = 0;
-        if (! $alreadySolved) {
-            $xpAwarded = match ($problem->difficulty) {
-                'hard' => 150,
-                'medium' => 100,
-                default => 50,
-            };
-            $profile->xp_points = (int) ($profile->xp_points ?? 0) + $xpAwarded;
-        }
-
-        $today = now()->toDateString();
-        $yesterday = now()->subDay()->toDateString();
-        $hasLastActiveColumn = array_key_exists('last_active_date', $profile->getAttributes());
-        $lastActive = $hasLastActiveColumn && $profile->last_active_date
-            ? (string) $profile->last_active_date
-            : null;
-
-        $streakUpdated = false;
-        if ($hasLastActiveColumn && $lastActive !== $today) {
-            if ($lastActive === $yesterday) {
-                $profile->current_streak = (int) ($profile->current_streak ?? 0) + 1;
-            } else {
-                $profile->current_streak = 1;
-            }
-            $profile->last_active_date = $today;
-            $streakUpdated = true;
-        }
-
-        if ($xpAwarded > 0 || $streakUpdated) {
-            $profile->save();
-        }
-
-        return [
-            'xp_awarded' => $xpAwarded,
-            'total_xp' => (int) ($profile->xp_points ?? 0),
-            'current_streak' => (int) ($profile->current_streak ?? 0),
-        ];
     }
 
     /**

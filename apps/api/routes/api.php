@@ -6,6 +6,7 @@ use App\Http\Controllers\AssignmentController;
 use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\ClassroomController;
 use App\Http\Controllers\ClassroomMaterialController;
+use App\Http\Controllers\MobileQuizController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\ProblemController;
 use App\Http\Controllers\ProfileController;
@@ -68,6 +69,13 @@ Route::middleware('supabase.auth')->group(function () {
 
     Route::middleware('role:student')->group(function () {
         Route::post('/classrooms/join', [ClassroomController::class, 'join']);
+
+        Route::get('/mobile/profile-summary', [MobileQuizController::class, 'profileSummary']);
+        Route::get('/mobile/daily-quiz', [MobileQuizController::class, 'dailyQuiz'])
+            ->middleware('throttle:mobile-quiz-generate');
+        Route::post('/mobile/daily-quiz/{quizId}/answer', [MobileQuizController::class, 'submitAnswer']);
+        Route::get('/mobile/quizzes/history', [MobileQuizController::class, 'history']);
+        Route::get('/mobile/quizzes/{quizId}', [MobileQuizController::class, 'show']);
     });
 });
 

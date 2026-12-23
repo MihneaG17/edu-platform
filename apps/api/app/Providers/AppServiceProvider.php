@@ -30,5 +30,14 @@ class AppServiceProvider extends ServiceProvider
                 Limit::perHour(60)->by("tutor-hour:{$key}"),
             ];
         });
+
+        RateLimiter::for('mobile-quiz-generate', function (Request $request): array {
+            $key = (string) ($request->attributes->get('supabase_user_id') ?: $request->ip());
+
+            return [
+                Limit::perMinute(10)->by("mobile-quiz-min:{$key}"),
+                Limit::perHour(40)->by("mobile-quiz-hour:{$key}"),
+            ];
+        });
     }
 }

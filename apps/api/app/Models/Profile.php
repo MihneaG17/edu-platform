@@ -37,4 +37,9 @@ class Profile extends Model
             'classroom_id'
         )->withPivot('joined_at');
     }
+
+    public function dailyQuizzes(): HasMany
+    {
+        return $this->hasMany(DailyQuiz::class, 'student_id')->orderByDesc('quiz_date');
+    }
 }

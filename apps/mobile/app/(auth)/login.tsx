@@ -1,4 +1,5 @@
 import { useAuth } from '@/context/AuthContext';
+import { useTheme } from '@/context/ThemeContext';
 import { isSupabaseConfigured } from '@/lib/env';
 import { AlertTriangle, Eye, EyeOff, Lock, Mail, Sparkles } from 'lucide-react-native';
 import { type ComponentRef, useRef, useState } from 'react';
@@ -11,13 +12,12 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useColorScheme,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function LoginScreen() {
-  const isDark = useColorScheme() === 'dark';
+  const { isDark, colors: themeColors } = useTheme();
   const { signIn } = useAuth();
 
   const [email, setEmail] = useState('');
@@ -30,22 +30,22 @@ export default function LoginScreen() {
   const configured = isSupabaseConfigured();
 
   const colors = {
-    bg: isDark ? '#09090B' : '#FAFAFA',
-    surface: isDark ? '#141417' : '#FFFFFF',
+    bg: themeColors.bg,
+    surface: themeColors.surface,
     inputBg: isDark ? '#09090B' : '#FFFFFF',
-    border: isDark ? '#27272A' : '#E4E4E7',
-    inputBorder: isDark ? '#3F3F46' : '#D4D4D8',
-    text: isDark ? '#F4F4F5' : '#09090B',
-    muted: isDark ? '#A1A1AA' : '#52525B',
+    border: themeColors.border,
+    inputBorder: themeColors.borderStrong,
+    text: themeColors.text,
+    muted: themeColors.muted,
     placeholder: isDark ? '#71717A' : '#A1A1AA',
-    primaryBg: isDark ? '#F4F4F5' : '#18181B',
-    primaryText: isDark ? '#09090B' : '#FFFFFF',
-    errorBg: isDark ? 'rgba(244, 63, 94, 0.16)' : '#FFF1F2',
-    errorBorder: isDark ? 'rgba(244, 63, 94, 0.35)' : '#FECDD3',
-    errorText: isDark ? '#FDA4AF' : '#BE123C',
-    warnBg: isDark ? 'rgba(245, 158, 11, 0.16)' : '#FFFBEB',
-    warnBorder: isDark ? 'rgba(245, 158, 11, 0.35)' : '#FDE68A',
-    warnText: isDark ? '#FCD34D' : '#B45309',
+    primaryBg: themeColors.primaryBg,
+    primaryText: themeColors.primaryText,
+    errorBg: themeColors.roseBg,
+    errorBorder: themeColors.roseBorder,
+    errorText: themeColors.roseText,
+    warnBg: themeColors.amberBg,
+    warnBorder: themeColors.amberBorder,
+    warnText: themeColors.amberText,
   };
 
   async function handleSubmit() {

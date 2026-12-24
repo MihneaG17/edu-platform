@@ -1,4 +1,5 @@
 import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 import { ENV } from '@/lib/env';
 import { type Href, Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -9,13 +10,12 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  useColorScheme,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 function AuthGate() {
-  const isDark = useColorScheme() === 'dark';
+  const { isDark, colors } = useTheme();
   const router = useRouter();
   const segments = useSegments();
   const {
@@ -27,16 +27,6 @@ function AuthGate() {
     refreshProfile,
     signOut,
   } = useAuth();
-
-  const colors = {
-    bg: isDark ? '#09090B' : '#FAFAFA',
-    surface: isDark ? '#141417' : '#FFFFFF',
-    border: isDark ? '#27272A' : '#E4E4E7',
-    text: isDark ? '#F4F4F5' : '#09090B',
-    muted: isDark ? '#A1A1AA' : '#52525B',
-    primaryBg: isDark ? '#F4F4F5' : '#18181B',
-    primaryText: isDark ? '#09090B' : '#FFFFFF',
-  };
 
   useEffect(() => {
     if (isLoading) return;
@@ -53,7 +43,6 @@ function AuthGate() {
     }
 
     if (!profile) {
-      // Wait for profile fetch (or show recovery UI if profileError)
       return;
     }
 
@@ -72,6 +61,7 @@ function AuthGate() {
   if (isLoading || (session && !profile && !profileError)) {
     return (
       <SafeAreaView style={[styles.centerSafe, { backgroundColor: colors.bg }]}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
         <View style={[styles.splashIcon, { backgroundColor: colors.primaryBg }]}>
           <Sparkles size={26} color={colors.primaryText} />
         </View>
@@ -81,17 +71,17 @@ function AuthGate() {
     );
   }
 
-  // Session exists in SecureStore, but Laravel API could not be reached to load the profile
   if (session && !profile && profileError) {
     return (
       <SafeAreaView style={[styles.centerSafe, { backgroundColor: colors.bg, padding: 20 }]}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
         <View
           style={[
             styles.recoveryCard,
             { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
         >
-          <WifiOff size={28} color="#F43F5E" />
+          <WifiOff size={28} color={colors.roseSolid} />
           <Text style={[styles.recoveryTitle, { color: colors.text }]}>
             Conexiune indisponibilă
           </Text>
@@ -107,7 +97,10 @@ function AuthGate() {
             disabled={isRefreshingProfile}
             style={({ pressed }) => [
               styles.primaryBtn,
-              { backgroundColor: colors.primaryBg, opacity: pressed || isRefreshingProfile ? 0.7 : 1 },
+              {
+                backgroundColor: colors.primaryBg,
+                opacity: pressed || isRefreshingProfile ? 0.7 : 1,
+              },
             ]}
           >
             {isRefreshingProfile ? (
@@ -140,28 +133,32 @@ function AuthGate() {
   }
 
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="(tabs)" />
-      <Stack.Screen name="(auth)" />
-      <Stack.Screen name="teacher-notice" />
-      <Stack.Screen
-        name="quiz/[id]"
-        options={{
-          presentation: 'card',
-          gestureEnabled: false,
-        }}
-      />
-    </Stack>
+    <>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="(auth)" />
+        <Stack.Screen name="teacher-notice" />
+        <Stack.Screen
+          name="quiz/[id]"
+          options={{
+            presentation: 'card',
+            gestureEnabled: false,
+          }}
+        />
+      </Stack>
+    </>
   );
 }
 
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
-      <StatusBar style="auto" />
-      <AuthProvider>
-        <AuthGate />
-      </AuthProvider>
+      <ThemeProvider>
+        <AuthProvider>
+          <AuthGate />
+        </AuthProvider>
+      </ThemeProvider>
     </SafeAreaProvider>
   );
 }

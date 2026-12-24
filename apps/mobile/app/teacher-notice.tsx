@@ -1,22 +1,23 @@
 import { useAuth } from '@/context/AuthContext';
+import { useTheme } from '@/context/ThemeContext';
 import { GraduationCap, LogOut, Monitor } from 'lucide-react-native';
-import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function TeacherNoticeScreen() {
-  const isDark = useColorScheme() === 'dark';
+  const { colors: themeColors } = useTheme();
   const { profile, signOut } = useAuth();
 
   const colors = {
-    bg: isDark ? '#09090B' : '#FAFAFA',
-    surface: isDark ? '#141417' : '#FFFFFF',
-    border: isDark ? '#27272A' : '#E4E4E7',
-    text: isDark ? '#F4F4F5' : '#09090B',
-    muted: isDark ? '#A1A1AA' : '#52525B',
-    accentBg: isDark ? 'rgba(99, 102, 241, 0.18)' : '#EEF2FF',
-    accentText: isDark ? '#A5B4FC' : '#4338CA',
-    primaryBg: isDark ? '#F4F4F5' : '#18181B',
-    primaryText: isDark ? '#09090B' : '#FFFFFF',
+    bg: themeColors.bg,
+    surface: themeColors.surface,
+    border: themeColors.border,
+    text: themeColors.text,
+    muted: themeColors.muted,
+    accentBg: themeColors.indigoBg,
+    accentText: themeColors.indigoText,
+    primaryBg: themeColors.primaryBg,
+    primaryText: themeColors.primaryText,
   };
 
   const fullName =

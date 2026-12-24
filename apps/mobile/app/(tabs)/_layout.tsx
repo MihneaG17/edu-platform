@@ -1,19 +1,19 @@
+import { useTheme } from '@/context/ThemeContext';
 import { Tabs } from 'expo-router';
 import { BarChart3, Home, User } from 'lucide-react-native';
-import { useColorScheme } from 'react-native';
 
 export default function TabsLayout() {
-  const isDark = useColorScheme() === 'dark';
+  const { colors } = useTheme();
 
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: isDark ? '#F4F4F5' : '#09090B',
-        tabBarInactiveTintColor: isDark ? '#71717A' : '#A1A1AA',
+        tabBarActiveTintColor: colors.text,
+        tabBarInactiveTintColor: colors.muted,
         tabBarStyle: {
-          backgroundColor: isDark ? '#141417' : '#FFFFFF',
-          borderTopColor: isDark ? '#27272A' : '#E4E4E7',
+          backgroundColor: colors.surface,
+          borderTopColor: colors.border,
         },
         tabBarLabelStyle: {
           fontSize: 11,

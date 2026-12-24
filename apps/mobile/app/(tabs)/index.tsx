@@ -2,13 +2,9 @@ import { ScreenSkeleton } from '@/components/ScreenSkeleton';
 import { StreakBar } from '@/components/StreakBar';
 import { WeaknessBadge } from '@/components/WeaknessBadge';
 import { useAuth } from '@/context/AuthContext';
+import { useDashboard } from '@/context/DashboardContext';
 import { useTheme } from '@/context/ThemeContext';
-import { fetchMobileProfileSummary, fetchNotifications } from '@/lib/api';
 import { formatDueDateRo } from '@/lib/formatters';
-import type {
-  AssignmentNotificationItem,
-  MobileProfileSummaryResponse,
-} from '@/lib/types';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import {
   ArrowRight,
@@ -39,48 +35,42 @@ export default function HomeScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const { profile, refreshProfile } = useAuth();
+  const {
+    summary,
+    assignments,
+    summaryLoading,
+    summaryError,
+    refreshSummary,
+  } = useDashboard();
 
-  const [summary, setSummary] = useState<MobileProfileSummaryResponse | null>(null);
-  const [assignments, setAssignments] = useState<AssignmentNotificationItem[]>([]);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const loading = summaryLoading;
+  const error = summaryError;
 
-  const loadData = useCallback(async (isPullRefresh = false) => {
-    if (isPullRefresh) {
-      setRefreshing(true);
-    }
-    setError(null);
-
-    try {
-      const [summaryData, notifData] = await Promise.all([
-        fetchMobileProfileSummary(),
-        fetchNotifications().catch(() => ({ unread_count: 0, notifications: [] })),
-      ]);
-
-      setSummary(summaryData);
-      setAssignments(
-        notifData.notifications.filter((item) => !item.is_completed).slice(0, 3)
-      );
+  const loadData = useCallback(
+    async (isPullRefresh = false) => {
       if (isPullRefresh) {
-        void refreshProfile();
+        setRefreshing(true);
       }
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Nu am putut încărca datele. Verifică conexiunea.'
-      );
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [refreshProfile]);
+
+      try {
+        await refreshSummary({ silent: isPullRefresh ? true : 'auto' });
+        if (isPullRefresh) {
+          void refreshProfile();
+        }
+      } finally {
+        if (isPullRefresh) {
+          setRefreshing(false);
+        }
+      }
+    },
+    [refreshSummary, refreshProfile]
+  );
 
   useFocusEffect(
     useCallback(() => {
-      void loadData(false);
-    }, [loadData])
+      void refreshSummary({ silent: 'auto' });
+    }, [refreshSummary])
   );
 
   const firstName =

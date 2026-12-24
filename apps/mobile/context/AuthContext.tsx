@@ -28,6 +28,7 @@ interface AuthContextValue {
   signIn: (email: string, password: string) => Promise<SignInResult>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  patchProfile: (patch: Partial<Pick<Profile, 'xp_points' | 'current_streak' | 'last_active_date' | 'preferred_language'>>) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -185,6 +186,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await loadProfile(session);
   }, [loadProfile, session]);
 
+  const patchProfile = useCallback(
+    (
+      patch: Partial<
+        Pick<
+          Profile,
+          'xp_points' | 'current_streak' | 'last_active_date' | 'preferred_language'
+        >
+      >
+    ) => {
+      setProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+    },
+    []
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       session,
@@ -196,6 +211,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       refreshProfile,
+      patchProfile,
     }),
     [
       session,
@@ -207,6 +223,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       refreshProfile,
+      patchProfile,
     ]
   );
 

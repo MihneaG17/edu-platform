@@ -4,6 +4,7 @@ import {
   type QuizOptionVisualState,
 } from '@/components/QuizOptionButton';
 import { useAuth } from '@/context/AuthContext';
+import { useDashboard } from '@/context/DashboardContext';
 import { useTheme } from '@/context/ThemeContext';
 import {
   ApiError,
@@ -53,6 +54,7 @@ export default function QuizScreen() {
   const { id, mode } = useLocalSearchParams<{ id: string; mode?: string }>();
   const { colors } = useTheme();
   const { profile, refreshProfile } = useAuth();
+  const { syncQuizState, refreshSummary, refreshHistory } = useDashboard();
 
   const isInitialReview = mode === 'review' && id !== 'daily';
 
@@ -82,6 +84,8 @@ export default function QuizScreen() {
 
       setQuiz(data.quiz);
       setQuestions(data.questions);
+      // Immediately notify Home/Progress that today's quiz exists / is loaded
+      syncQuizState(data.quiz);
 
       if (isInitialReview) {
         setReviewMode(true);
@@ -108,7 +112,7 @@ export default function QuizScreen() {
     } finally {
       setLoading(false);
     }
-  }, [id, isInitialReview]);
+  }, [id, isInitialReview, syncQuizState]);
 
   useEffect(() => {
     void loadQuiz();
@@ -161,24 +165,26 @@ export default function QuizScreen() {
         prev.map((q) => (q.id === res.question.id ? res.question : q))
       );
 
-      setQuiz((prev) =>
-        prev
-          ? {
-              ...prev,
-              score: res.score,
-              answered_count: res.answered_count,
-              status: res.quiz_completed ? 'completed' : 'in_progress',
-              xp_awarded: res.gamification?.xp_awarded ?? prev.xp_awarded,
-              completed_at: res.quiz_completed
-                ? new Date().toISOString()
-                : prev.completed_at,
-            }
-          : prev
-      );
+      const updatedQuiz: QuizSummary = {
+        ...quiz,
+        score: res.score,
+        answered_count: res.answered_count,
+        status: res.quiz_completed ? 'completed' : 'in_progress',
+        xp_awarded: res.gamification?.xp_awarded ?? quiz.xp_awarded,
+        completed_at: res.quiz_completed
+          ? new Date().toISOString()
+          : quiz.completed_at,
+      };
+
+      setQuiz(updatedQuiz);
+      // Push updated progress straight to Home & Progress (0ms lag on back navigation)
+      syncQuizState(updatedQuiz, res.gamification);
 
       if (res.gamification) {
         setGamification(res.gamification);
         void refreshProfile();
+        void refreshSummary({ silent: true });
+        void refreshHistory({ silent: true });
       }
     } catch (err) {
       // If 409 Conflict (already answered on another device), sync question from response

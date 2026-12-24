@@ -1,4 +1,5 @@
 import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { DashboardProvider } from '@/context/DashboardContext';
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 import { ENV } from '@/lib/env';
 import { type Href, Stack, useRouter, useSegments } from 'expo-router';
@@ -156,7 +157,9 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <ThemeProvider>
         <AuthProvider>
-          <AuthGate />
+          <DashboardProvider>
+            <AuthGate />
+          </DashboardProvider>
         </AuthProvider>
       </ThemeProvider>
     </SafeAreaProvider>

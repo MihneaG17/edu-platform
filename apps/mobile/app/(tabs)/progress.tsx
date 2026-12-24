@@ -1,13 +1,9 @@
 import { ScreenSkeleton } from '@/components/ScreenSkeleton';
 import { StreakBar } from '@/components/StreakBar';
+import { useDashboard } from '@/context/DashboardContext';
 import { useTheme } from '@/context/ThemeContext';
-import { fetchQuizHistory } from '@/lib/api';
 import { formatShortDateRo } from '@/lib/formatters';
-import type {
-  ConceptMasteryItem,
-  QuizHistoryResponse,
-  QuizSummary,
-} from '@/lib/types';
+import type { ConceptMasteryItem, QuizSummary } from '@/lib/types';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import {
   Calendar,
@@ -34,35 +30,31 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 export default function ProgressScreen() {
   const router = useRouter();
   const { colors } = useTheme();
+  const {
+    history: data,
+    historyLoading: loading,
+    historyError: error,
+    refreshHistory,
+  } = useDashboard();
 
-  const [data, setData] = useState<QuizHistoryResponse | null>(null);
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  const loadHistory = useCallback(async (isPull = false) => {
-    if (isPull) setRefreshing(true);
-    setError(null);
-
-    try {
-      const res = await fetchQuizHistory();
-      setData(res);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Nu am putut încărca istoricul de progres.'
-      );
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  const loadHistory = useCallback(
+    async (isPull = false) => {
+      if (isPull) setRefreshing(true);
+      try {
+        await refreshHistory({ silent: isPull ? true : 'auto' });
+      } finally {
+        if (isPull) setRefreshing(false);
+      }
+    },
+    [refreshHistory]
+  );
 
   useFocusEffect(
     useCallback(() => {
-      void loadHistory(false);
-    }, [loadHistory])
+      void refreshHistory({ silent: 'auto' });
+    }, [refreshHistory])
   );
 
   function handleOpenQuiz(quiz: QuizSummary) {

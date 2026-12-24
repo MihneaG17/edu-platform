@@ -37,6 +37,7 @@ return [
         'timeout_seconds' => (int) env('AI_QUIZ_TIMEOUT', 45),
         'questions_count' => 5,
         'lookback_days' => 14,
+        'verify_code_trace_in_sandbox' => (bool) env('AI_QUIZ_VERIFY_SANDBOX', true),
         'xp_per_correct' => 10,
         'xp_completion_bonus' => 20,
         'xp_perfect_bonus' => 10,

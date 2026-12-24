@@ -9,6 +9,7 @@ use App\Models\Problem;
 use App\Models\Profile;
 use App\Models\QuizQuestion;
 use App\Models\Submission;
+use App\Services\CodeRunnerService;
 use App\Services\QuizGeneratorService;
 use App\Support\WeaknessTaxonomy;
 use Illuminate\Database\Schema\Blueprint;
@@ -17,6 +18,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Mockery;
 use Tests\TestCase;
 
 class QuizGeneratorServiceTest extends TestCase
@@ -228,6 +230,170 @@ class QuizGeneratorServiceTest extends TestCase
             $this->assertNotEmpty($question->explanation);
         }
         Http::assertSentCount(2);
+    }
+
+    public function test_reason_first_schema_computes_exact_correct_index_server_side(): void
+    {
+        $payload = $this->sampleReasonFirstPayload(
+            correctAnswerQ1: '4',
+            explanationQ1: 'x ia valorile 10, 7, 4, 1; fiecare are restul 1 la 3, deci suma este 4.'
+        );
+
+        $validated = $this->service->parseAndValidateQuestions(
+            json_encode($payload, JSON_UNESCAPED_UNICODE) ?: '{}',
+            ['conditii_limita', 'bucle_infinite', 'logica_algoritmica'],
+            5
+        );
+
+        $this->assertCount(5, $validated);
+        $this->assertSame('4', $validated[0]['options'][$validated[0]['correct_index']]);
+        $this->assertCount(4, array_unique($validated[0]['options']));
+    }
+
+    public function test_rejects_self_contradictory_explanation_and_retries(): void
+    {
+        $confusedPayload = $this->sampleReasonFirstPayload(
+            correctAnswerQ1: '6',
+            explanationQ1: 'Suma devine 4? Să recalculăm: total 4. Opțiunea corectă este 4.'
+        );
+        $cleanPayload = $this->sampleReasonFirstPayload(
+            correctAnswerQ1: '4',
+            explanationQ1: 'x ia valorile 10, 7, 4, 1; suma resturilor este 1+1+1+1 = 4.'
+        );
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [['text' => json_encode($confusedPayload, JSON_UNESCAPED_UNICODE)]]],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [['text' => json_encode($cleanPayload, JSON_UNESCAPED_UNICODE)]]],
+                    ]],
+                ], 200),
+        ]);
+
+        $student = Profile::findOrFail($this->studentId);
+        $quiz = $this->service->createDailyQuiz($student, '2026-12-24');
+
+        Http::assertSentCount(2);
+        $q0 = $quiz->questions[0];
+        $this->assertSame('4', $q0->options[$q0->correct_index]);
+        $this->assertStringNotContainsString('recalculăm', $q0->explanation);
+    }
+
+    public function test_neuro_symbolic_sandbox_verification_catches_wrong_code_trace_and_retries(): void
+    {
+        $wrongTracePayload = $this->sampleReasonFirstPayload(
+            correctAnswerQ1: '6',
+            explanationQ1: 'Suma resturilor este 6.'
+        );
+        $fixedTracePayload = $this->sampleReasonFirstPayload(
+            correctAnswerQ1: '4',
+            explanationQ1: 'x ia valorile 10, 7, 4, 1; suma resturilor este 4.'
+        );
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::sequence()
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [['text' => json_encode($wrongTracePayload, JSON_UNESCAPED_UNICODE)]]],
+                    ]],
+                ], 200)
+                ->push([
+                    'candidates' => [[
+                        'content' => ['parts' => [['text' => json_encode($fixedTracePayload, JSON_UNESCAPED_UNICODE)]]],
+                    ]],
+                ], 200),
+        ]);
+
+        $mockRunner = Mockery::mock(CodeRunnerService::class);
+        $mockRunner->shouldReceive('runCustomInput')
+            ->andReturnUsing(static function (string $sourceCode): array {
+                // Q1 snippet actually outputs "4", Q3 snippet outputs "4"
+                return [
+                    'status' => 'ok',
+                    'execution_time_ms' => 12,
+                    'memory_used_kb' => 1024,
+                    'compiler_output' => null,
+                    'stdout' => "4\n",
+                    'stderr' => '',
+                ];
+            });
+
+        $serviceWithSandbox = new QuizGeneratorService($mockRunner);
+        $student = Profile::findOrFail($this->studentId);
+        $quiz = $serviceWithSandbox->createDailyQuiz($student, '2026-12-24');
+
+        // Attempt 1 failed sandbox check ('6' != '4'); Attempt 2 passed with '4'
+        Http::assertSentCount(2);
+        $q0 = $quiz->questions[0];
+        $this->assertSame('4', $q0->options[$q0->correct_index]);
+    }
+
+    /**
+     * @return array{questions: array<int, array<string, mixed>>}
+     */
+    private function sampleReasonFirstPayload(string $correctAnswerQ1, string $explanationQ1): array
+    {
+        $distractorsQ1 = $correctAnswerQ1 === '4' ? ['6', '5', '7'] : ['4', '5', '7'];
+
+        return [
+            'questions' => [
+                [
+                    'concept_tag' => 'conditii_limita',
+                    'question_type' => 'code_trace',
+                    'question_text' => "Care va fi valoarea afișată pentru variabila 'suma' după executarea acestui cod?",
+                    'code_snippet' => "#include <iostream>\nusing namespace std;\nint main() {\n    int suma = 0, x = 10;\n    while (x > 0) {\n        suma += x % 3;\n        x -= 3;\n    }\n    cout << suma;\n    return 0;\n}",
+                    'step_by_step_trace' => 'x=10 (+1), x=7 (+1), x=4 (+1), x=1 (+1) => suma=4',
+                    'correct_answer' => $correctAnswerQ1,
+                    'distractors' => $distractorsQ1,
+                    'explanation' => $explanationQ1,
+                ],
+                [
+                    'concept_tag' => 'bucle_infinite',
+                    'question_type' => 'find_bug',
+                    'question_text' => 'De ce bucla nu se oprește?',
+                    'code_snippet' => "int x = 5;\nwhile (x > 0) cout << x;",
+                    'step_by_step_trace' => 'x nu se modifică niciodată',
+                    'correct_answer' => 'x nu este decrementat',
+                    'distractors' => ['Condiția este greșită', 'Lipsește return', 'Eroare de sintaxă'],
+                    'explanation' => 'Variabila x rămâne mereu 5, deci condiția x > 0 rămâne adevărată.',
+                ],
+                [
+                    'concept_tag' => 'logica_algoritmica',
+                    'question_type' => 'code_trace',
+                    'question_text' => 'Ce afișează următorul cod?',
+                    'code_snippet' => "cout << 9 / 2;",
+                    'step_by_step_trace' => '9 / 2 întreg = 4',
+                    'correct_answer' => '4',
+                    'distractors' => ['4.5', '5', '1'],
+                    'explanation' => 'Împărțirea întreagă a lui 9 la 2 returnează câtul 4.',
+                ],
+                [
+                    'concept_tag' => 'conditii_limita',
+                    'question_type' => 'find_bug',
+                    'question_text' => 'Care este eroarea de indexare?',
+                    'code_snippet' => "int v[3] = {1,2,3};\nfor (int i = 0; i <= 3; i++) cout << v[i];",
+                    'step_by_step_trace' => 'v[3] este în afara limitelor',
+                    'correct_answer' => 'Condiția i <= 3 accesează v[3] în afara vectorului',
+                    'distractors' => ['i trebuie să înceapă de la 1', 'v are dimensiune greșită', 'Lipsește endl'],
+                    'explanation' => 'Indecșii valizi ai unui vector de 3 elemente sunt 0, 1 și 2.',
+                ],
+                [
+                    'concept_tag' => 'logica_algoritmica',
+                    'question_type' => 'multiple_choice',
+                    'question_text' => 'Ce caz limită trebuie verificat la calculul maximului?',
+                    'code_snippet' => null,
+                    'step_by_step_trace' => 'Numerele negative comparate cu 0',
+                    'correct_answer' => 'Vector cu toate elementele negative',
+                    'distractors' => ['Vector cu elemente pare', 'Vector sortat crescător', 'Vector cu lungime pară'],
+                    'explanation' => 'Dacă maxim este inițializat cu 0, rezultatul va fi greșit pentru numere negative.',
+                ],
+            ],
+        ];
     }
 
     /**

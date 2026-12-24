@@ -412,7 +412,7 @@ class MobileQuizApiTest extends TestCase
         return JWT::encode([
             'sub' => $userId,
             'aud' => 'authenticated',
-            'exp' => now()->addHour()->timestamp,
+            'exp' => time() + 3600,
         ], self::JWT_SECRET, 'HS256');
     }
 

@@ -23,6 +23,26 @@ class QuizGeneratorService
     private const MAX_LLM_ATTEMPTS = 2;
 
     /**
+     * Phrases indicating the LLM second-guessed itself mid-explanation.
+     *
+     * @var array<int, string>
+     */
+    private const SELF_DOUBT_MARKERS = [
+        'sa recalculam',
+        'să recalculăm',
+        'eroare in optiuni',
+        'eroare în opțiuni',
+        'nu apare printre optiuni',
+        'nu apare printre opțiuni',
+        'optiunea corecta lipseste',
+        'opțiunea corectă lipsește',
+    ];
+
+    public function __construct(
+        private readonly ?CodeRunnerService $codeRunner = null,
+    ) {}
+
+    /**
      * Aggregate a student's active AI-detected weaknesses from the recent lookback window.
      * Compatible with both PostgreSQL and SQLite (PHPUnit).
      *
@@ -231,13 +251,23 @@ class QuizGeneratorService
         $lastError = null;
         for ($attempt = 1; $attempt <= self::MAX_LLM_ATTEMPTS; $attempt++) {
             try {
+                $attemptUserPrompt = $userPrompt;
+                if ($lastError !== null) {
+                    $attemptUserPrompt .= "\n\n=== CORECȚIE NECESARĂ (ÎNCERCAREA {$attempt}) ===\n"
+                        . "Încercarea anterioară a fost respinsă cu eroarea: {$lastError->getMessage()}\n"
+                        . 'Verifică riguros execuția codului pas cu pas în step_by_step_trace și asigură-te că correct_answer coincide 100% cu rezultatul real.';
+                }
+
                 $rawJson = match ($provider) {
-                    'openai' => $this->callOpenAi($systemPrompt, $userPrompt),
-                    'gemini' => $this->callGemini($systemPrompt, $userPrompt),
+                    'openai' => $this->callOpenAi($systemPrompt, $attemptUserPrompt),
+                    'gemini' => $this->callGemini($systemPrompt, $attemptUserPrompt),
                     default => throw new RuntimeException("Provider AI necunoscut: '{$provider}'."),
                 };
 
-                return $this->parseAndValidateQuestions($rawJson, $safeWeaknesses, $questionsCount);
+                $validated = $this->parseAndValidateQuestions($rawJson, $safeWeaknesses, $questionsCount);
+                $this->verifyCodeTraceQuestionsInSandbox($validated, $codingLanguage);
+
+                return $validated;
             } catch (Throwable $e) {
                 $lastError = $e;
                 Log::warning('Mobile quiz LLM generation attempt failed', [
@@ -403,7 +433,7 @@ class QuizGeneratorService
 Ești un profesor de informatică și autor de întrebări scurte de micro-learning pentru aplicația mobilă EduCode AI.
 Scopul tău este să generezi un quiz rapid (3 minute, fără tastare de cod pe telefon) în limba română, țintind exact lacunele identificate la elev.
 
-Răspunde EXCLUSIV cu un obiect JSON valid (fără markdown, fără text suplimentar) cu această structură exactă:
+Răspunde EXCLUSIV cu un obiect JSON valid (fără markdown, fără text suplimentar) respectând EXACT această ordine a câmpurilor:
 {
   "questions": [
     {
@@ -411,9 +441,10 @@ Răspunde EXCLUSIV cu un obiect JSON valid (fără markdown, fără text suplime
       "question_type": "code_trace | find_bug | multiple_choice",
       "question_text": "Întrebare clară, scurtă (1–2 propoziții) în limba română.",
       "code_snippet": "Fragment scurt de cod valid {$langLabel} (5–11 linii, indentat curat, FĂRĂ comentarii care dezvăluie răspunsul) sau null pentru multiple_choice pur teoretic",
-      "options": ["Varianta A", "Varianta B", "Varianta C", "Varianta D"],
-      "correct_index": 0,
-      "explanation": "Explicație pedagogică concisă (1–3 propoziții) în limba română despre de ce răspunsul corect este valid."
+      "step_by_step_trace": "Simulare internă pas cu pas a execuției (ex: iter1 x=10 suma=1; iter2 x=7 suma=2; ...; stdout final = 4). OBLIGATORIU completată ÎNAINTE de correct_answer!",
+      "correct_answer": "Textul EXACT al singurului răspuns corect. Pentru code_trace, scrie STRICT valoarea afișată de program (ex: '4' sau '0 2 4'), fără cuvinte suplimentare.",
+      "distractors": ["Varianta greșită 1", "Varianta greșită 2", "Varianta greșită 3"],
+      "explanation": "Explicație pedagogică finală, clară și sigură (1–3 propoziții) în limba română, 100% consistentă cu correct_answer (NU include ezitări sau 'să recalculăm')."
     }
   ]
 }
@@ -422,10 +453,13 @@ REGULI STRICTE:
 1. Generează EXACT {$questionsCount} întrebări în array-ul "questions".
 2. Distribuția recomandată pentru 5 întrebări: 2 de tip "code_trace" („Ce afișează codul?”), 2 de tip "find_bug" („Pe ce linie este eroarea / ce modificare repară codul?”), 1 de tip "multiple_choice" (concept teoretic / caz limită / complexitate).
 3. "concept_tag" trebuie să fie EXCLUSIV din această listă: [{$allowedTags}]. Distribuie întrebările echilibrat pe conceptele din listă.
-4. Pentru "code_trace" și "find_bug", câmpul "code_snippet" este OBLIGATORIU (string nevid, maxim 12 linii, limbaj {$langLabel}, fără greșeli involuntare în afara bug-ului intenționat la find_bug).
-5. "options" trebuie să conțină EXACT 4 variante scurte, distincte și plauzibile (distractori bazați pe greșeli tipice ale elevilor).
-6. "correct_index" este un întreg între 0 și 3 (variază poziția răspunsului corect între întrebări, nu pune mereu 0).
-7. Verifică matematic/execuțional fiecare fragment de cod înainte de a alege "correct_index", astfel încât răspunsul să fie 100% corect.
+4. Pentru "code_trace":
+   - "code_snippet" este OBLIGATORIU, auto-conținut (FĂRĂ cin/scanf/input() — toate variabilele sunt inițializate direct în cod), complet compilabil/rulabil în {$langLabel}, maxim 12 linii.
+   - Simulează fiecare iterație în "step_by_step_trace" ÎNAINTE de a scrie "correct_answer".
+   - "correct_answer" trebuie să fie EXACT ieșirea afișată pe stdout de cod (va fi verificat automat prin rulare reală într-un compilator/interpretor!).
+5. Pentru "find_bug", "code_snippet" este OBLIGATORIU (maxim 12 linii, cu un singur bug clar și neambiguu).
+6. "distractors" trebuie să conțină EXACT 3 variante greșite, scurte, distincte între ele și distincte de "correct_answer" (NU prefixa opțiunile cu A)/B)/C)/D); serverul le va amesteca automat).
+7. Nu include niciodată fraze ezitante („să recalculăm”, „eroare”) în "explanation".
 TXT;
     }
 
@@ -488,8 +522,8 @@ TXT;
                         ],
                     ],
                     'generationConfig' => [
-                        'temperature' => 0.4,
-                        'maxOutputTokens' => 3072,
+                        'temperature' => 0.2,
+                        'maxOutputTokens' => 4096,
                         'responseMimeType' => 'application/json',
                     ],
                 ]);
@@ -543,8 +577,8 @@ TXT;
                         ['role' => 'system', 'content' => $systemPrompt],
                         ['role' => 'user', 'content' => $userPrompt],
                     ],
-                    'temperature' => 0.4,
-                    'max_tokens' => 2200,
+                    'temperature' => 0.2,
+                    'max_tokens' => 2600,
                     'response_format' => ['type' => 'json_object'],
                 ]);
         } catch (ConnectionException $e) {
@@ -622,36 +656,18 @@ TXT;
                 throw new RuntimeException("Întrebarea #{$idx} ({$type}) necesită un code_snippet.");
             }
 
-            $rawOptions = $item['options'] ?? null;
-            if (! is_array($rawOptions) || count($rawOptions) !== 4) {
-                throw new RuntimeException("Întrebarea #{$idx} trebuie să aibă exact 4 opțiuni.");
-            }
-
-            $options = [];
-            foreach ($rawOptions as $opt) {
-                $trimmedOpt = trim((string) $opt);
-                if ($trimmedOpt === '') {
-                    throw new RuntimeException("Întrebarea #{$idx} conține o opțiune goală.");
-                }
-                $options[] = $this->truncate($trimmedOpt, 240);
-            }
-
-            if (count(array_unique(array_map('mb_strtolower', $options))) < 4) {
-                throw new RuntimeException("Întrebarea #{$idx} conține opțiuni duplicate.");
-            }
-
-            $rawCorrectIndex = $item['correct_index'] ?? null;
-            if (! is_int($rawCorrectIndex) && ! (is_string($rawCorrectIndex) && ctype_digit($rawCorrectIndex))) {
-                throw new RuntimeException("correct_index invalid la întrebarea #{$idx}.");
-            }
-            $correctIndex = (int) $rawCorrectIndex;
-            if ($correctIndex < 0 || $correctIndex > 3) {
-                throw new RuntimeException("correct_index în afara intervalului 0..3 la întrebarea #{$idx}.");
-            }
+            [$options, $correctIndex] = $this->extractAndShuffleOptions($item, $idx);
 
             $explanation = trim((string) ($item['explanation'] ?? ''));
             if ($explanation === '') {
                 throw new RuntimeException("Explicația lipsește la întrebarea #{$idx}.");
+            }
+
+            $lowerExplanation = mb_strtolower($explanation);
+            foreach (self::SELF_DOUBT_MARKERS as $marker) {
+                if (str_contains($lowerExplanation, $marker)) {
+                    throw new RuntimeException("Explicația întrebării #{$idx} conține o ezitare/contradicție ('{$marker}').");
+                }
             }
 
             $normTag = WeaknessTaxonomy::normalize((string) ($item['concept_tag'] ?? ''));
@@ -675,6 +691,238 @@ TXT;
         }
 
         return $validated;
+    }
+
+    /**
+     * Extract answer options and compute `correct_index` deterministically in PHP.
+     * Prefers the reason-first schema (`correct_answer` + `distractors`) and shuffles server-side
+     * so the LLM can never miscount an option index. Retains backward compatibility for legacy
+     * `options` + `correct_index` payloads.
+     *
+     * @param  array<string, mixed>  $item
+     * @return array{0: array<int, string>, 1: int}
+     */
+    private function extractAndShuffleOptions(array $item, int $idx): array
+    {
+        if (array_key_exists('correct_answer', $item) && is_array($item['distractors'] ?? null)) {
+            $correctAnswer = $this->cleanOptionText((string) $item['correct_answer']);
+            if ($correctAnswer === '') {
+                throw new RuntimeException("correct_answer lipsește la întrebarea #{$idx}.");
+            }
+
+            $rawDistractors = $item['distractors'];
+            if (count($rawDistractors) !== 3) {
+                throw new RuntimeException("Întrebarea #{$idx} trebuie să aibă exact 3 distractors.");
+            }
+
+            $distractors = [];
+            foreach ($rawDistractors as $dist) {
+                $clean = $this->cleanOptionText((string) $dist);
+                if ($clean === '') {
+                    throw new RuntimeException("Întrebarea #{$idx} conține un distractor gol.");
+                }
+                $distractors[] = $clean;
+            }
+
+            $all = array_merge([$correctAnswer], $distractors);
+            if (count(array_unique(array_map('mb_strtolower', $all))) < 4) {
+                throw new RuntimeException("Întrebarea #{$idx} conține opțiuni duplicate între correct_answer și distractors.");
+            }
+
+            // Tag the correct option before shuffling so index computation is 100% exact
+            $tagged = [
+                ['text' => $correctAnswer, 'is_correct' => true],
+                ['text' => $distractors[0], 'is_correct' => false],
+                ['text' => $distractors[1], 'is_correct' => false],
+                ['text' => $distractors[2], 'is_correct' => false],
+            ];
+            shuffle($tagged);
+
+            $options = [];
+            $correctIndex = 0;
+            foreach ($tagged as $pos => $entry) {
+                $options[] = $entry['text'];
+                if ($entry['is_correct']) {
+                    $correctIndex = $pos;
+                }
+            }
+
+            return [$options, $correctIndex];
+        }
+
+        // Legacy fallback (`options` + `correct_index`)
+        $rawOptions = $item['options'] ?? null;
+        if (! is_array($rawOptions) || count($rawOptions) !== 4) {
+            throw new RuntimeException("Întrebarea #{$idx} trebuie să aibă exact 4 opțiuni.");
+        }
+
+        $options = [];
+        foreach ($rawOptions as $opt) {
+            $clean = $this->cleanOptionText((string) $opt);
+            if ($clean === '') {
+                throw new RuntimeException("Întrebarea #{$idx} conține o opțiune goală.");
+            }
+            $options[] = $clean;
+        }
+
+        if (count(array_unique(array_map('mb_strtolower', $options))) < 4) {
+            throw new RuntimeException("Întrebarea #{$idx} conține opțiuni duplicate.");
+        }
+
+        $rawCorrectIndex = $item['correct_index'] ?? null;
+        if (! is_int($rawCorrectIndex) && ! (is_string($rawCorrectIndex) && ctype_digit($rawCorrectIndex))) {
+            throw new RuntimeException("correct_index invalid la întrebarea #{$idx}.");
+        }
+        $correctIndex = (int) $rawCorrectIndex;
+        if ($correctIndex < 0 || $correctIndex > 3) {
+            throw new RuntimeException("correct_index în afara intervalului 0..3 la întrebarea #{$idx}.");
+        }
+
+        return [$options, $correctIndex];
+    }
+
+    /**
+     * Neuro-symbolic verification: execute self-contained `code_trace` snippets inside
+     * the isolated Docker sandbox (CodeRunnerService) and verify that actual stdout matches
+     * the LLM's declared `correct_answer`. Rejects hallucinated traces before saving to DB.
+     *
+     * @param  array<int, array{
+     *     concept_tag: string,
+     *     question_type: string,
+     *     question_text: string,
+     *     code_snippet: string|null,
+     *     options: array<int, string>,
+     *     correct_index: int,
+     *     explanation: string
+     * }>  $questions
+     */
+    private function verifyCodeTraceQuestionsInSandbox(array $questions, string $codingLanguage): void
+    {
+        if (! (bool) config('ai.quiz.verify_code_trace_in_sandbox', true)) {
+            return;
+        }
+
+        // Skip live Docker calls during automated PHPUnit runs unless a mock runner is injected
+        if (app()->runningUnitTests() && ! ($this->codeRunner instanceof \Mockery\MockInterface)) {
+            return;
+        }
+
+        $runner = $this->codeRunner ?? app(CodeRunnerService::class);
+
+        foreach ($questions as $idx => $q) {
+            if ($q['question_type'] !== QuizQuestion::TYPE_CODE_TRACE) {
+                continue;
+            }
+
+            $snippet = $q['code_snippet'];
+            if ($snippet === null || trim($snippet) === '') {
+                continue;
+            }
+
+            // Skip interactive snippets that read stdin (cannot verify without concrete input)
+            if ($this->snippetReadsStdin($snippet, $codingLanguage)) {
+                continue;
+            }
+
+            $runnableCode = $this->prepareRunnableSnippet($snippet, $codingLanguage);
+            $expectedAnswer = $q['options'][$q['correct_index']] ?? '';
+
+            try {
+                $result = $runner->runCustomInput(
+                    sourceCode: $runnableCode,
+                    language: $codingLanguage,
+                    customInput: '',
+                    timeLimitMs: 1000,
+                    memoryLimitMb: 64
+                );
+            } catch (Throwable $e) {
+                // Infrastructure error (e.g. Docker daemon unavailable) — log and skip without crashing
+                Log::warning('Sandbox verification skipped due to runner exception', [
+                    'question_index' => $idx,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return;
+            }
+
+            $combinedDiagnostic = strtolower((string) ($result['compiler_output'] ?? '') . ' ' . (string) ($result['stderr'] ?? ''));
+            if (
+                str_contains($combinedDiagnostic, 'cannot connect to the docker daemon')
+                || str_contains($combinedDiagnostic, 'docker: not found')
+                || str_contains($combinedDiagnostic, 'error during connect')
+                || str_contains($combinedDiagnostic, 'is not recognized as an internal or external command')
+            ) {
+                Log::warning('Sandbox verification skipped because Docker daemon is unavailable', [
+                    'question_index' => $idx,
+                ]);
+
+                return;
+            }
+
+            if ($result['status'] !== 'ok') {
+                throw new RuntimeException(
+                    "Codul de la întrebarea code_trace #{$idx} nu a rulat curat în sandbox (status: {$result['status']})."
+                );
+            }
+
+            $actualNorm = $this->normalizeTraceOutput((string) ($result['stdout'] ?? ''));
+            $expectedNorm = $this->normalizeTraceOutput($expectedAnswer);
+
+            if ($actualNorm !== $expectedNorm) {
+                throw new RuntimeException(
+                    "Verificarea în sandbox a eșuat la întrebarea code_trace #{$idx}: codul a afișat '{$actualNorm}', dar LLM-ul a declarat '{$expectedNorm}'."
+                );
+            }
+        }
+    }
+
+    private function snippetReadsStdin(string $snippet, string $language): bool
+    {
+        if ($language === 'python') {
+            return (bool) preg_match('/\binput\s*\(|sys\.stdin\b/', $snippet);
+        }
+
+        return (bool) preg_match('/\bcin\s*>>|\bscanf\s*\(|\bgetline\s*\(\s*(?:std::)?cin/', $snippet);
+    }
+
+    private function prepareRunnableSnippet(string $snippet, string $language): string
+    {
+        if ($language === 'python') {
+            return $snippet;
+        }
+
+        if (preg_match('/\bint\s+main\s*\(/', $snippet) === 1) {
+            return $snippet;
+        }
+
+        return "#include <iostream>\n"
+            . "#include <vector>\n"
+            . "#include <string>\n"
+            . "#include <algorithm>\n"
+            . "#include <cmath>\n"
+            . "using namespace std;\n"
+            . "int main() {\n"
+            . $snippet . "\n"
+            . "return 0;\n"
+            . "}\n";
+    }
+
+    private function normalizeTraceOutput(string $value): string
+    {
+        $normalized = str_replace(["\r\n", "\r"], "\n", trim($value));
+        // Trim trailing whitespace on each line
+        $lines = array_map(static fn (string $l): string => rtrim($l), explode("\n", $normalized));
+
+        return trim(implode("\n", $lines));
+    }
+
+    private function cleanOptionText(string $option): string
+    {
+        $trimmed = trim($option);
+        // Strip accidental "A) " / "B. " prefixes if an LLM emits them
+        $stripped = preg_replace('/^[A-D][\)\.]\s+/i', '', $trimmed) ?? $trimmed;
+
+        return $this->truncate(trim($stripped), 240);
     }
 
     /**

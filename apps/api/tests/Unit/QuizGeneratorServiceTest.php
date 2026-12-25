@@ -142,8 +142,8 @@ class QuizGeneratorServiceTest extends TestCase
 
             return is_string($body)
                 && str_contains($body, 'Python 3')
-                && str_contains($body, 'conditii_limita')
-                && ! str_contains($body, 'recursivitate');
+                && str_contains($body, '- conditii_limita (')
+                && ! str_contains($body, '- recursivitate (');
         });
     }
 
@@ -331,6 +331,151 @@ class QuizGeneratorServiceTest extends TestCase
         Http::assertSentCount(2);
         $q0 = $quiz->questions[0];
         $this->assertSame('4', $q0->options[$q0->correct_index]);
+    }
+
+    public function test_beginner_student_prompt_scopes_to_approached_concepts_and_forbids_unstudied_topics(): void
+    {
+        $student = Profile::findOrFail($this->studentId);
+        $student->grade_level = 'Clasa a IX-a';
+        $student->save();
+
+        $problem = Problem::create([
+            'name' => 'Suma a două numere',
+            'description' => 'Citește a și b, afișează a + b.',
+            'difficulty' => 'easy',
+            'concept_tags' => ['citire_afisare', 'suma_numere'],
+        ]);
+
+        $sub = Submission::create([
+            'problem_id' => $problem->id,
+            'student_id' => $student->id,
+            'status' => 'accepted',
+            'score' => 100,
+            'created_at' => now()->subDay(),
+        ]);
+
+        AiSessionAnalysis::create([
+            'submission_id' => $sub->id,
+            'status' => 'completed',
+            'teacher_summary' => 'A confundat operatorul cin.',
+            'weaknesses' => ['citire_afisare', 'suma_numere', 'sintaxa_cpp'],
+        ]);
+
+        $payload = $this->sampleReasonFirstPayload(
+            correctAnswerQ1: '4',
+            explanationQ1: 'x ia valorile 10, 7, 4, 1; suma resturilor este 4.'
+        );
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [['text' => json_encode($payload, JSON_UNESCAPED_UNICODE)]]],
+                ]],
+            ], 200),
+        ]);
+
+        $this->service->createDailyQuiz($student->fresh(), '2026-12-25');
+
+        Http::assertSent(function (HttpClientRequest $request): bool {
+            $body = json_encode($request->data(), JSON_UNESCAPED_UNICODE);
+
+            return is_string($body)
+                && str_contains($body, 'începător')
+                && str_contains($body, 'Suma a două numere')
+                && str_contains($body, 'SUBIECTE INTERZISE')
+                && str_contains($body, 'căutare binară')
+                && str_contains($body, 'complexitate asimptotică Big-O');
+        });
+    }
+
+    public function test_fallback_bank_stays_beginner_safe_and_preserves_truthful_concept_tags(): void
+    {
+        $student = Profile::findOrFail($this->studentId);
+        $problem = Problem::create([
+            'name' => 'Suma a două numere',
+            'description' => 'Citește a și b.',
+            'difficulty' => 'easy',
+            'concept_tags' => ['suma_numere', 'citire_afisare'],
+        ]);
+        $sub = Submission::create([
+            'problem_id' => $problem->id,
+            'student_id' => $student->id,
+            'status' => 'accepted',
+            'score' => 100,
+            'created_at' => now()->subDay(),
+        ]);
+        AiSessionAnalysis::create([
+            'submission_id' => $sub->id,
+            'status' => 'completed',
+            'teacher_summary' => 'Rezumat',
+            'weaknesses' => ['suma_numere', 'citire_afisare'],
+        ]);
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response(['error' => 'Unavailable'], 503),
+        ]);
+
+        $quiz = $this->service->createDailyQuiz($student->fresh(), '2026-12-25');
+
+        $this->assertCount(5, $quiz->questions);
+        // Matching weakness (`citire_afisare`) is prioritized first
+        $this->assertSame('citire_afisare', $quiz->questions[0]->concept_tag);
+
+        foreach ($quiz->questions as $q) {
+            // Never includes advanced unstudied binary search / Big-O in beginner fallback
+            $this->assertStringNotContainsStringIgnoringCase('căutării binare', $q->question_text);
+            $this->assertStringNotContainsStringIgnoringCase('O(log N)', implode(' ', $q->options));
+            // Never blindly overwrites unrelated questions with 'suma_numere'
+            $this->assertNotSame('suma_numere', $q->concept_tag);
+        }
+    }
+
+    public function test_windows_docker_pipe_unavailable_skips_sandbox_without_discarding_llm_quiz(): void
+    {
+        $payload = $this->sampleReasonFirstPayload(
+            correctAnswerQ1: '4',
+            explanationQ1: 'x ia valorile 10, 7, 4, 1; suma resturilor este 4.'
+        );
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => ['parts' => [['text' => json_encode($payload, JSON_UNESCAPED_UNICODE)]]],
+                ]],
+            ], 200),
+        ]);
+
+        $mockRunner = Mockery::mock(CodeRunnerService::class);
+        $mockRunner->shouldReceive('runCustomInput')->once()->andReturn([
+            'status' => 'compilation_error',
+            'execution_time_ms' => 0,
+            'memory_used_kb' => null,
+            'compiler_output' => 'failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine',
+            'stdout' => '',
+            'stderr' => '',
+        ]);
+
+        $serviceWithMock = new QuizGeneratorService($mockRunner);
+        $student = Profile::findOrFail($this->studentId);
+        $quiz = $serviceWithMock->createDailyQuiz($student, '2026-12-25');
+
+        // Must NOT retry or fall back to local bank — preserves the LLM quiz!
+        Http::assertSentCount(1);
+        $this->assertSame('4', $quiz->questions[0]->options[$quiz->questions[0]->correct_index]);
+    }
+
+    public function test_prepare_runnable_snippet_adds_missing_cpp_headers_and_wraps_main(): void
+    {
+        $mainWithoutHeaders = "int main() {\n    cout << 42;\n    return 0;\n}";
+        $prepared1 = $this->service->prepareRunnableSnippet($mainWithoutHeaders, 'cpp');
+        $this->assertStringContainsString('#include <iostream>', $prepared1);
+        $this->assertStringContainsString('using namespace std;', $prepared1);
+        $this->assertStringContainsString('int main()', $prepared1);
+
+        $bareWithInclude = "#include <iostream>\nint a = 3;\ncout << a + 1;";
+        $prepared2 = $this->service->prepareRunnableSnippet($bareWithInclude, 'cpp');
+        // `#include` must stay outside `int main()`
+        $this->assertLessThan(strpos($prepared2, 'int main()'), strpos($prepared2, '#include <iostream>'));
     }
 
     /**

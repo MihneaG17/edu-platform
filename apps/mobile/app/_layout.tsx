@@ -34,7 +34,7 @@ function AuthGate() {
 
     const firstSegment: string | undefined = segments[0];
     const inAuthGroup = firstSegment === '(auth)';
-    const onTeacherNotice = firstSegment === 'teacher-notice';
+    const inTeacherArea = firstSegment === '(teacher)' || firstSegment === 'teacher';
 
     if (!session) {
       if (!inAuthGroup) {
@@ -48,13 +48,13 @@ function AuthGate() {
     }
 
     if (profile.role === 'teacher') {
-      if (!onTeacherNotice) {
-        router.replace('/teacher-notice' as Href);
+      if (!inTeacherArea) {
+        router.replace('/(teacher)' as Href);
       }
       return;
     }
 
-    if (inAuthGroup || onTeacherNotice) {
+    if (inAuthGroup || inTeacherArea) {
       router.replace('/(tabs)');
     }
   }, [isLoading, session, profile, segments, router]);
@@ -138,8 +138,8 @@ function AuthGate() {
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="(teacher)" />
         <Stack.Screen name="(auth)" />
-        <Stack.Screen name="teacher-notice" />
         <Stack.Screen
           name="quiz/[id]"
           options={{
@@ -147,6 +147,9 @@ function AuthGate() {
             gestureEnabled: false,
           }}
         />
+        <Stack.Screen name="teacher/classroom/[id]/index" />
+        <Stack.Screen name="teacher/classroom/[id]/analytics" />
+        <Stack.Screen name="teacher/classroom/[id]/student/[studentId]" />
       </Stack>
     </>
   );

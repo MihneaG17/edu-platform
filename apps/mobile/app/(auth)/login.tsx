@@ -84,7 +84,7 @@ export default function LoginScreen() {
             </View>
             <Text style={[styles.brandTitle, { color: colors.text }]}>EduCode AI</Text>
             <Text style={[styles.brandSubtitle, { color: colors.muted }]}>
-              Antrenament zilnic de 3 minute pe baza activității tale de pe platforma web.
+              Micro-learning zilnic pentru elevi și analize AI în timp real pentru profesori.
             </Text>
           </View>
 
@@ -210,7 +210,7 @@ export default function LoginScreen() {
           </View>
 
           <Text style={[styles.footerNote, { color: colors.muted }]}>
-            Folosește același cont de elev creat pe platforma web EduCode AI.
+            Folosește același cont de elev sau profesor creat pe platforma web EduCode AI.
           </Text>
         </ScrollView>
       </KeyboardAvoidingView>

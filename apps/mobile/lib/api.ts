@@ -1,13 +1,19 @@
 import { ENV } from '@/lib/env';
 import { supabase } from '@/lib/supabase';
 import type {
+  ClassroomAnalyticsPayload,
+  ClassroomWorkspaceResponse,
   DailyQuizResponse,
   MeResponse,
   MobileProfileSummaryResponse,
   NotificationsResponse,
   Profile,
   QuizHistoryResponse,
+  StudentReportPayload,
+  SubmissionAnalysisPayload,
   SubmitAnswerResponse,
+  TeacherClassroomListItem,
+  TeacherClassroomsResponse,
   UpdateProfilePayload,
 } from '@/lib/types';
 
@@ -209,4 +215,62 @@ export function fetchQuizReview(quizId: string): Promise<DailyQuizResponse> {
 
 export function fetchNotifications(): Promise<NotificationsResponse> {
   return apiFetch<NotificationsResponse>('/api/notifications');
+}
+
+// ---------------------------------------------------------------------------
+// Teacher Endpoints (Classrooms + Read-Only Workspace + AI Analytics)
+// ---------------------------------------------------------------------------
+
+export function fetchTeacherClassrooms(): Promise<TeacherClassroomsResponse> {
+  return apiFetch<TeacherClassroomsResponse>('/api/classrooms');
+}
+
+export function createTeacherClassroom(
+  name: string
+): Promise<{ classroom: TeacherClassroomListItem }> {
+  return apiFetch<{ classroom: TeacherClassroomListItem }>('/api/classrooms', {
+    method: 'POST',
+    body: { name },
+  });
+}
+
+export function fetchClassroomWorkspace(
+  classroomId: string
+): Promise<ClassroomWorkspaceResponse> {
+  return apiFetch<ClassroomWorkspaceResponse>(
+    `/api/classrooms/${classroomId}?include_workspace=1`
+  );
+}
+
+export function fetchClassroomAnalytics(
+  classroomId: string,
+  filter?: { assignmentId?: string; scope?: 'all' | 'custom' }
+): Promise<ClassroomAnalyticsPayload> {
+  const params = new URLSearchParams();
+  if (filter?.assignmentId) {
+    params.set('assignment_id', filter.assignmentId);
+  } else if (filter?.scope === 'custom') {
+    params.set('scope', 'custom');
+  }
+  const qs = params.toString();
+  return apiFetch<ClassroomAnalyticsPayload>(
+    `/api/classrooms/${classroomId}/analytics${qs ? `?${qs}` : ''}`
+  );
+}
+
+export function fetchStudentReport(
+  classroomId: string,
+  studentId: string
+): Promise<StudentReportPayload> {
+  return apiFetch<StudentReportPayload>(
+    `/api/classrooms/${classroomId}/students/${studentId}/report`
+  );
+}
+
+export function fetchSubmissionAnalysis(
+  submissionId: string
+): Promise<SubmissionAnalysisPayload> {
+  return apiFetch<SubmissionAnalysisPayload>(
+    `/api/submissions/${submissionId}/analysis`
+  );
 }
